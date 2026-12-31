@@ -99,6 +99,7 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
     var lastAttentionAt: String
     /// What created the thread, such as a bot; empty for interactive chat.
     var sourceType: String? = nil
+    var backend: String? = nil
     /// Cloud space membership, when the thread belongs to a Cloud space.
     var spaceID: String? = nil
     /// Cloud sandbox run identifier, when present on projected Cloud threads.
@@ -133,6 +134,7 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
         case updatedAt = "updated_at"
         case lastAttentionAt = "last_attention_at"
         case sourceType = "source_type"
+        case backend
         case spaceID = "space_id"
         case runID = "run_id"
         case openingTurnID = "opening_turn_id"
@@ -168,7 +170,7 @@ struct JazSession: Codable, Identifiable, Hashable, Sendable {
     /// when either `runtime` or the richer `runtimeRef.type` says so — the two
     /// can disagree, so every feature gate must consult this single source of
     /// truth rather than re-deriving the check inline.
-    var isACP: Bool {
+    nonisolated var isACP: Bool {
         runtime.lowercased() == "acp" || runtimeRef?.type.lowercased() == "acp"
     }
 }
@@ -240,6 +242,7 @@ extension JazSession {
         createdAt = try values.decodeIfPresent(String.self, forKey: .createdAt) ?? updatedAt
         lastAttentionAt = try values.decodeIfPresent(String.self, forKey: .lastAttentionAt) ?? updatedAt
         sourceType = try values.decodeIfPresent(String.self, forKey: .sourceType)
+        backend = try values.decodeIfPresent(String.self, forKey: .backend)
         spaceID = try values.decodeIfPresent(String.self, forKey: .spaceID)
         runID = try values.decodeIfPresent(String.self, forKey: .runID)
         openingTurnID = try values.decodeIfPresent(String.self, forKey: .openingTurnID)

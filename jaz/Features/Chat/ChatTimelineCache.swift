@@ -103,7 +103,7 @@ final class ChatTimelineCache {
         let timeline = TimelineBuilder.build(
             messages: detail.includingMissingRejections(in: messages),
             events: detail.events,
-            ownSnapshot: detail.ownACPSnapshot,
+            ownSnapshot: detail.ownACPSnapshot(liveEvents: liveEvents),
             childSnapshots: detail.acpChildren,
             liveEvents: liveEvents,
             sessionID: sessionID

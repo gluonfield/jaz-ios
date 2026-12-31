@@ -463,7 +463,7 @@ private struct FeedPreviewTimeline: Sendable {
         let timeline = TimelineBuilder.build(
             messages: detail.messages,
             events: detail.events,
-            ownSnapshot: detail.ownACPSnapshot,
+            ownSnapshot: detail.ownACPSnapshot(),
             childSnapshots: detail.acpChildren,
             sessionID: key.sessionID
         )

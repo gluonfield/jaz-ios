@@ -31,11 +31,12 @@ struct ThreadOverviewView: View {
 
     private var progressSurface: PlanSurface? {
         guard let detail = sessionStore.details[sessionID] else { return nil }
+        let liveEvents = streams.events(for: sessionID)
         return TimelineBuilder.latestProgressSurface(
             events: detail.events,
-            ownSnapshot: detail.ownACPSnapshot,
+            ownSnapshot: detail.ownACPSnapshot(liveEvents: liveEvents),
             childSnapshots: detail.acpChildren,
-            liveEvents: streams.events(for: sessionID),
+            liveEvents: liveEvents,
             sessionID: sessionID
         )
     }

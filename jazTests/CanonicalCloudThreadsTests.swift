@@ -139,6 +139,49 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         XCTAssertEqual(streams.events(for: "thread").map(\.seq), [21, 22])
     }
 
+    func testIdleCloudThreadDisplaysNumberedPartialAcrossOverlappingCheckpoint() async throws {
+        let deltas = ["One ", "result."].enumerated().map { offset, text in
+            #"{"seq":\#(21 + offset),"session_id":"thread","type":"acp_message","at":"2026-11-29T01:00:01Z","content":"\#(text)","projection_key":"acp_message:thread:1:finding","projection_op":"append","acp":{"id":"thread","slug":"thread","agent":"codex","session_id":"thread","state":"running","text_run_id":"finding","assistant_phase":"partial_answer"}}"#
+        }
+        let connection = try await connect(#"{"pagination":true,"sse_resume":true}"#) { request in
+            switch request.url?.path {
+            case "/v1/threads/thread/messages":
+                return Self.json(Self.history(sequence: 15, oldest: 1, checkpoint: 20, earlier: false, revision: 1))
+            case "/v1/threads/thread/events":
+                let frames = deltas.enumerated().map { offset, json in
+                    "id: \(21 + offset)\r\nevent: acp_message\r\ndata: \(json)\r\n\r\n"
+                }
+                return (200, "text/event-stream", frames.joined())
+            default: throw URLError(.unsupportedURL)
+            }
+        }
+        let sessions = SessionStore(connection: connection, cache: InMemoryThreadCache())
+        let streams = StreamCoordinator(connection: connection, sessionStore: sessions, toastStore: ToastStore())
+        defer { streams.clear() }
+        _ = await sessions.loadThread(id: "thread")
+        var detail = try XCTUnwrap(sessions.details["thread"])
+        await streams.openThread("thread")
+        for _ in 0..<100 where streams.events(for: "thread").last?.seq != 22 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let live = streams.events(for: "thread")
+        let history = try deltas.map { try JSONDecoder().decode(SessionEvent.self, from: Data($0.utf8)) }
+        for count in 0...history.count {
+            detail.events = Array(history.prefix(count))
+            let entry = ChatTimelineCache.buildEntry(
+                messages: detail.messages, detail: detail, liveEvents: count == history.count ? [] : live,
+                sessionID: "thread", signature: .init(sessionID: "thread", detailRevision: count, liveEventRevision: 2)
+            )
+            let transcript = ChatTranscript(entry: entry, grouped: true, running: false, sentUsers: [])
+            let turn = try XCTUnwrap(entry.timeline.turns.last)
+            let answers = transcript.sections(for: turn).compactMap { section -> String? in
+                guard case let .item(.event(event, _)) = section else { return nil }
+                return event.content
+            }
+            XCTAssertEqual(answers, ["One result."])
+        }
+    }
+
     func testSameCursorRenameInvalidatesCachedHistoryMetadata() async throws {
         var reads = 0
         let connection = try await connect(#"{"pagination":true,"sse_resume":true}"#) { request in
@@ -246,6 +289,7 @@ final class CanonicalCloudThreadsTests: XCTestCase {
         let loaded = await sessions.loadThread(id: "thread")
         XCTAssertTrue(loaded)
         XCTAssertEqual(sessions.details["thread"]?.events.map(\.content), ["Draft reply"])
+        XCTAssertNil(sessions.details["thread"]?.ownACPSnapshot()?.assistant)
 
         let refreshed = await sessions.loadThread(id: "thread")
         XCTAssertTrue(refreshed)

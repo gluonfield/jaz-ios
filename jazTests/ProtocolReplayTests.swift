@@ -39,6 +39,75 @@ final class ProtocolReplayTests: XCTestCase {
         }
     }
 
+    func testUnkeyedAnswersKeepTheirOwnPhasesAcrossLiveReplayAndCompletion() throws {
+        let trace = try loadTrace("assistant-phases")
+        let phases: [AssistantPhase?] = [.partialAnswer, .partialAnswer, .commentary, nil, .finalAnswer]
+        let rows = phases.enumerated().map { index, phase in
+            var row = trace.live[0]
+            row.seq = index + 1
+            row.content = "row \(index)"
+            row.projectionKey = index.isMultiple(of: 2) ? nil : ""
+            row.acp?.assistantPhase = phase
+            return row
+        }
+        let replay = rows + rows
+        let incremental = replay.reduce([SessionEvent]()) { SessionEventLogic.merge($0, with: $1) }
+        XCTAssertEqual(incremental, rows)
+        XCTAssertEqual(SessionEventLogic.coalesce(replay), rows)
+        let timeline = TimelineBuilder.build(messages: [], events: rows, liveEvents: incremental, sessionID: "assistant-phases")
+        let turn = try XCTUnwrap(timeline.turns.first)
+        XCTAssertEqual(inlineText(RunningTurn(turn).sections), rows.compactMap(\.content))
+        let completed = TranscriptTurnSections.inactiveSections(for: turn, timeline: timeline)
+        XCTAssertEqual(inlineText(completed), ["row 0", "row 1", "row 3", "row 4"])
+    }
+
+    @MainActor
+    func testMixedAnswerAndToolBothRenderAndOnlyTheToolFolds() throws {
+        let trace = try loadTrace("assistant-phases")
+        var status = try XCTUnwrap(trace.live.last)
+        status.projectionKey = nil
+        for type in ["acp", "acp_tool", "acp_message"] {
+            var mixed = try XCTUnwrap(trace.live.first { $0.type == "acp_tool" })
+            mixed.type = type
+            mixed.content = "One finding"
+            mixed.acp?.assistantPhase = .partialAnswer
+            mixed.projectionKey = nil
+            let timeline = TimelineBuilder.build(messages: [], events: [mixed, status], sessionID: mixed.sessionID)
+            let turn = try XCTUnwrap(timeline.turns.first)
+            guard turn.items.count == 2, case let .event(answer, _) = turn.items[0],
+                  case let .assistant(text) = TranscriptEventPresentation(event: answer, sessionID: mixed.sessionID),
+                  case let .tools(calls, _, _) = turn.items[1] else {
+                return XCTFail("Expected separate answer and tool rows for \(type)")
+            }
+            XCTAssertEqual(text, "One finding")
+            XCTAssertEqual(calls.map(\.id), ["tool"])
+            XCTAssertEqual(inlineText(RunningTurn(turn).sections), [text])
+            XCTAssertEqual(inlineText(TranscriptTurnSections.inactiveSections(for: turn, timeline: timeline)), [text])
+        }
+    }
+
+    func testKeyedToolCompletionKeepsNestedAnswerOnceWithStableIdentity() throws {
+        let trace = try loadTrace("assistant-phases")
+        let tool = try XCTUnwrap(trace.live.first { $0.type == "acp_tool" })
+        var mixed = tool
+        mixed.acp?.assistant = "Finding"
+        var update = tool
+        update.seq = 9
+        var nested = mixed
+        nested.type = "acp"
+        nested.seq = 10
+        nested.projectionKey = nil
+        nested.acp?.assistant = "Next"
+        nested.acp?.toolCalls = nil
+        let initial = TimelineBuilder.build(messages: [], events: [mixed], sessionID: tool.sessionID)
+        let refreshed = TimelineBuilder.build(messages: [], events: [trace.live[0], mixed, update, nested], sessionID: tool.sessionID)
+        let turn = try XCTUnwrap(refreshed.turns.first)
+        XCTAssertEqual(inlineText(RunningTurn(turn).sections), ["I will check.", "Finding", "Next"])
+        XCTAssertEqual(initial.items.first?.id, refreshed.items.dropFirst().first?.id)
+        XCTAssertEqual(refreshed.items.count, 4)
+        XCTAssertEqual(Set(refreshed.items.map(\.id)).count, 4)
+    }
+
     func testLiveCommentaryAndAnswersStayInlineAcrossCorrectionsAndReconnect() throws {
         let trace = try loadTrace("assistant-phases")
         for index in trace.live.indices where trace.live[index].type == "acp_message" {

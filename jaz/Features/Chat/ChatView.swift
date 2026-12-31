@@ -924,8 +924,9 @@ struct ChatView: View {
 
     private func timelineRequest(for detail: ThreadDetail?) -> ChatTimelineRequest? {
         guard let detail else { return nil }
-        let includeLiveEvents = preparedTimelineEntry?.signature.sessionID == sessionID && runPolicy.showsCurrentWork
-        let liveEvents = includeLiveEvents ? streams.events(for: sessionID) : []
+        // The stream owns replay and pruning. A stale run indicator must not
+        // hide answers while the initial timeline or a checkpoint is loading.
+        let liveEvents = streams.events(for: sessionID)
         let initial = sessionStore.initialTurn(for: sessionID).map { [$0] } ?? []
         let liveInput = LiveTurnReconciler.reconcile(
             messages: detail.messages,
@@ -935,7 +936,7 @@ struct ChatView: View {
         let signature = ChatTimelineSignature(
             sessionID: sessionID,
             detailRevision: detailRevision,
-            liveEventRevision: includeLiveEvents ? streams.liveEventRevision(for: sessionID) : 0,
+            liveEventRevision: streams.liveEventRevision(for: sessionID),
             sentUsers: liveInput.sentUsers
         )
         return ChatTimelineRequest(

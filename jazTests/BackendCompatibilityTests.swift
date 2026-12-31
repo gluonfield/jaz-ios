@@ -3,6 +3,49 @@ import XCTest
 
 @MainActor
 final class BackendCompatibilityTests: XCTestCase {
+    func testCloudAnswerSurvivesActivityAndStatusUntilRepresentedByMessagesOrStream() throws {
+        let json = #"""
+        {"session":{"id":"session","slug":"session","backend":"cloud","runtime":"acp","status":"idle",
+                    "updated_at":"2026-09-12T12:00:00Z"},"acp_assistant":"One result"}
+        """#
+        let payload = try JSONDecoder().decode(SessionMessagesPayload.self, from: Data(json.utf8))
+        var detail = ThreadDetail(payload: payload)
+        var activity = try event(sequence: 1, text: "", operation: "replace")
+        activity.projectionKey = nil
+        var idle = activity
+        idle.type = "acp"
+        idle.seq = 2
+        idle.acp?.state = "idle"
+        let signature = ChatTimelineSignature(sessionID: "session", detailRevision: 1, liveEventRevision: 1)
+        func answers(_ live: [SessionEvent]) -> [String] {
+            let entry = ChatTimelineCache.buildEntry(messages: detail.messages, detail: detail, liveEvents: live,
+                                                     sessionID: "session", signature: signature)
+            let transcript = ChatTranscript(entry: entry, grouped: true, running: false, sentUsers: [])
+            return entry.timeline.turns.flatMap { transcript.sections(for: $0) }.compactMap { section in
+                switch section {
+                case let .item(.event(row, _)): return row.acpAnswer
+                case let .item(.message(row)): return row.content
+                default: return nil
+                }
+            }
+        }
+        for type in ["acp_tool", "acp_thought"] {
+            activity.type = type
+            detail.events = [activity]
+            XCTAssertEqual(answers([idle]), ["One result"])
+            detail.events = []
+            XCTAssertEqual(answers([activity, idle]), ["One result"])
+        }
+        var live = try event(sequence: 3, text: "Newer finding", operation: "append")
+        live.acp?.assistantPhase = .partialAnswer
+        XCTAssertEqual(answers([live]), ["Newer finding"])
+        detail.messages = [ChatMessage(seq: 4, role: "assistant", content: "One result", createdAt: live.at)]
+        XCTAssertEqual(answers([]), ["One result"])
+        detail.messages = []
+        detail.session.backend = nil
+        XCTAssertNil(detail.ownACPSnapshot(liveEvents: [activity])?.assistant)
+    }
+
     func testProjectionReplayReplacesRatherThanRepeatsText() throws {
         let first = try event(sequence: 1, text: "Hello", operation: "append")
         let delta = try event(sequence: 2, text: " world", operation: "append")

@@ -674,15 +674,18 @@ nonisolated struct ThreadDetail: Codable, Hashable, Sendable {
         etagAfterSeq = nil
     }
 
-    var ownACPSnapshot: ACPJobSnapshot? {
-        let runtime = session.runtime.lowercased()
-        let runtimeType = session.runtimeRef?.type.lowercased()
-        guard runtime == "acp" || runtimeType == "acp" else { return nil }
+    func ownACPSnapshot(liveEvents: [SessionEvent] = []) -> ACPJobSnapshot? {
+        guard session.isACP else { return nil }
 
-        let eventsCoverOwnACP = events.contains { event in
-            ["acp_message", "acp_thought", "acp_tool"].contains(event.type) &&
-                event.acp?.id == session.id
-        } || hasStoredAssistantMessage(acpAssistant)
+        // Cloud can persist the answer separately from tool and thought events.
+        // Local's job snapshot instead repeats the whole projected run.
+        func ownActivity(_ event: SessionEvent) -> Bool {
+            event.acp?.id == session.id && ["acp_message", "acp_thought", "acp_tool"].contains(event.type)
+        }
+        let activityCovered = events.contains(where: ownActivity) || liveEvents.contains(where: ownActivity)
+        let answerCovered = session.backend == "cloud"
+            ? hasProjectedAnswer(liveEvents: liveEvents)
+            : activityCovered
 
         return ACPJobSnapshot(
             id: session.id,
@@ -693,21 +696,32 @@ nonisolated struct ThreadDetail: Codable, Hashable, Sendable {
             acpSession: session.runtimeRef?.sessionID ?? "",
             state: acpState ?? session.status,
             stopReason: nil,
-            assistant: eventsCoverOwnACP ? nil : acpAssistant,
-            thought: eventsCoverOwnACP ? nil : acpThought,
+            assistant: answerCovered || hasStoredAssistantMessage(acpAssistant) ? nil : acpAssistant,
+            thought: activityCovered ? nil : acpThought,
             error: acpError,
             modes: acpModes,
             plan: acpPlan.isEmpty ? nil : acpPlan,
-            toolCalls: eventsCoverOwnACP || acpToolCalls.isEmpty ? nil : acpToolCalls,
+            toolCalls: activityCovered || acpToolCalls.isEmpty ? nil : acpToolCalls,
             permissions: acpPermissions.isEmpty ? nil : acpPermissions,
             parentVisible: nil,
             updatedAt: session.updatedAt
         )
     }
 
+    private func hasProjectedAnswer(liveEvents: [SessionEvent]) -> Bool {
+        guard let text = acpAssistant?.trimmed.nilIfEmpty else { return false }
+        func ownAnswer(_ event: SessionEvent) -> Bool {
+            guard (event.acp?.id ?? event.sessionID) == session.id, event.acp?.assistantPhase != .commentary,
+                  event.acpAnswer != nil else { return false }
+            guard let start = latestUserMessage?.date, let date = ISODate.parse(event.at) else { return true }
+            return date >= start
+        }
+        return liveEvents.contains(where: ownAnswer) || events.contains { ownAnswer($0) && $0.acpAnswer?.trimmed == text }
+    }
+
     private func hasStoredAssistantMessage(_ text: String?) -> Bool {
         guard let expected = text?.trimmed, !expected.isEmpty else { return false }
-        return messages.contains { message in
+        return messages.reversed().prefix { $0.role != "user" }.contains { message in
             guard message.role == "assistant" else { return false }
             let blockText = message.blocks
                 .filter { $0.type == "text" }

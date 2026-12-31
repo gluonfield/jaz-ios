@@ -27,6 +27,14 @@ nonisolated private struct EventSeqKey: Hashable {
     var seq: Int
 }
 
+extension SessionEvent {
+    nonisolated var acpAnswer: String? {
+        guard type == "acp" || type == "acp_tool" || type == "acp_message" else { return nil }
+        if let content, !content.trimmed.isEmpty { return content }
+        return acp?.assistant?.trimmed.nilIfEmpty
+    }
+}
+
 nonisolated enum SessionEventLogic {
     private static let maxProgressEntryContentLength = 240
 
@@ -214,14 +222,6 @@ nonisolated enum SessionEventLogic {
                 if !seenSeqs.insert(key).inserted {
                     continue
                 }
-            }
-
-            if let merged = mergeACPText(out.last, event) {
-                let index = out.count - 1
-                clearIndexes(for: out[index], at: index)
-                out[index] = merged
-                indexEvent(merged, at: index)
-                continue
             }
 
             let key = eventCoalesceKey(event)
@@ -422,11 +422,6 @@ nonisolated enum SessionEventLogic {
             next[index] = preferredDuplicate(existing: next[index], incoming: event)
             return next
         }
-        if let merged = mergeACPText(previous.last, event) {
-            var next = previous
-            next[next.count - 1] = merged
-            return next
-        }
         let key = eventCoalesceKey(event)
         guard !key.isEmpty else { return previous + [event] }
         if let index = previous.firstIndex(where: { eventCoalesceKey($0) == key }) {
@@ -487,9 +482,14 @@ nonisolated enum SessionEventLogic {
     }
 
     private static func eventCoalesceKey(_ event: SessionEvent) -> String {
+        // A tool projection updates the call, not the accompanying prose.
+        if event.type == "acp_tool", event.acpAnswer != nil { return "" }
         if let key = event.projectionKey, !key.isEmpty {
             return key
         }
+        // An agent ID identifies the speaker, not a text run. Never put an
+        // unkeyed answer in the slot used for the next status update.
+        if event.type == "acp_message" || event.type == "acp_thought" || event.acpAnswer != nil { return "" }
         if let voice = event.voice {
             return voice.transcriptID
         }
@@ -577,32 +577,33 @@ nonisolated enum SessionEventLogic {
         return replacement
     }
 
-    private static func mergeACPText(_ previous: SessionEvent?, _ event: SessionEvent) -> SessionEvent? {
-        guard var previous,
-              !isOlderProjection(event, than: previous),
-              canMergeACPText(previous, event),
-              let eventACP = event.acp
+    private static func mergeACPText(_ existing: SessionEvent, _ event: SessionEvent) -> SessionEvent? {
+        guard event.projectionOp == "append", existing.type == event.type,
+              event.type == "acp_message" || event.type == "acp_thought"
         else { return nil }
+        var previous = existing
         previous.seq = event.seq ?? previous.seq
         previous.firstSeq = previous.firstSeq ?? event.firstSeq
         if previous.firstSeq == nil, !event.at.isEmpty { previous.at = event.at }
         if event.type == "acp_message" {
             previous.content = (previous.content ?? "") + (event.content ?? "")
         }
-        if var acp = previous.acp {
-            if !eventACP.state.isEmpty { acp.state = eventACP.state }
-            if !eventACP.agent.isEmpty { acp.agent = eventACP.agent }
-            acp.title = eventACP.title ?? acp.title
-            acp.assistantPhase = eventACP.assistantPhase ?? acp.assistantPhase
-            acp.images = appendDistinct(acp.images, eventACP.images)
-            acp.citations = appendDistinct(acp.citations, eventACP.citations)
-            acp.stopReason = eventACP.stopReason ?? acp.stopReason
-            acp.error = eventACP.error ?? acp.error
-            if event.type == "acp_thought" {
-                acp.thought = (previous.acp?.thought ?? "") + (event.acp?.thought ?? "")
-            }
-            previous.acp = acp
+        guard var acp = previous.acp, let eventACP = event.acp else {
+            previous.acp = event.acp ?? previous.acp
+            return previous
         }
+        if !eventACP.state.isEmpty { acp.state = eventACP.state }
+        if !eventACP.agent.isEmpty { acp.agent = eventACP.agent }
+        acp.title = eventACP.title ?? acp.title
+        acp.assistantPhase = eventACP.assistantPhase ?? acp.assistantPhase
+        acp.images = appendDistinct(acp.images, eventACP.images)
+        acp.citations = appendDistinct(acp.citations, eventACP.citations)
+        acp.stopReason = eventACP.stopReason ?? acp.stopReason
+        acp.error = eventACP.error ?? acp.error
+        if event.type == "acp_thought" {
+            acp.thought = (acp.thought ?? "") + (eventACP.thought ?? "")
+        }
+        previous.acp = acp
         return previous
     }
 
@@ -610,18 +611,6 @@ nonisolated enum SessionEventLogic {
         guard let next, !next.isEmpty else { return previous }
         var seen = Set<T>()
         return ((previous ?? []) + next).filter { seen.insert($0).inserted }
-    }
-
-    private static func canMergeACPText(_ previous: SessionEvent, _ event: SessionEvent) -> Bool {
-        guard let previousACP = previous.acp,
-              let eventACP = event.acp,
-              previous.type == event.type,
-              ["acp_message", "acp_thought"].contains(event.type)
-        else { return false }
-        if previous.projectionKey != nil || event.projectionKey != nil {
-            return previous.projectionKey == event.projectionKey && event.projectionOp == "append"
-        }
-        return previousACP.id == eventACP.id
     }
 
     static func preferredDuplicate(existing: SessionEvent, incoming: SessionEvent) -> SessionEvent {

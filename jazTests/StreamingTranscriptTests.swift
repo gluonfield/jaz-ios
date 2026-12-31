@@ -430,6 +430,8 @@ private enum Thread: String {
             "seq": seq,
             "session_id": rawValue,
             "type": "acp_message",
+            "projection_key": "acp_message:\(rawValue):1:answer",
+            "projection_op": "append",
             "at": ISO8601DateFormatter().string(from: .now),
             "content": text,
             "acp": [

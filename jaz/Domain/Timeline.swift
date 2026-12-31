@@ -55,15 +55,13 @@ nonisolated enum TimelineItem: Identifiable, Hashable, Sendable {
         if !surfaceKey.isEmpty {
             return surfaceKey
         }
+        if let seq = event.durableSequence { return "\(event.sessionID):\(seq)" }
         if ["acp_message", "acp_thought"].contains(event.type),
            let acpID = event.acp?.id,
            !acpID.isEmpty {
             return "\(event.type):\(acpID):\(event.sessionID):\(index)"
         }
         if let id = event.liveMCPAppID { return id }
-        if let seq = event.seq {
-            return "\(event.sessionID):\(seq)"
-        }
         return "\(event.sessionID):\(event.type):live:\(index)"
     }
 }
@@ -146,7 +144,7 @@ nonisolated enum TimelineBuilder {
             liveEvents: liveEvents,
             sessionID: sessionID
         )
-        let events = SessionEventLogic.placingMCPApps(prepared, messages: messages)
+        let events = SessionEventLogic.placingMCPApps(separatingAnswers(prepared), messages: messages)
         var permissionResolutions: [String: ACPPermission] = [:]
         var latestPermissionRequest: [String: Int] = [:]
         var latestPlanEvent: [String: Int] = [:]
@@ -344,12 +342,7 @@ nonisolated enum TimelineBuilder {
         sessionID: String
     ) -> [SessionEvent] {
         var snapshotEvents: [SessionEvent] = []
-        if var ownSnapshot {
-            if eventsCoverOwnACP(rawEvents + liveEvents, acpID: ownSnapshot.id) {
-                ownSnapshot.assistant = nil
-                ownSnapshot.thought = nil
-                ownSnapshot.toolCalls = nil
-            }
+        if let ownSnapshot {
             snapshotEvents += SessionEventLogic.acpSnapshotEvents(
                 from: ownSnapshot,
                 pageSessionID: sessionID,
@@ -375,11 +368,41 @@ nonisolated enum TimelineBuilder {
         return SessionEventLogic.resolveInactivePermissions(coalesced, activePermissionIDs: activePermissions)
     }
 
-    private static func eventsCoverOwnACP(_ events: [SessionEvent], acpID: String) -> Bool {
-        events.contains { event in
-            ["acp_message", "acp_thought", "acp_tool"].contains(event.type) &&
-                event.acp?.id == acpID
+    /// Split only after projection and child filtering, but before a tool can
+    /// become an app, compaction or activity row. Keep the answer's identity.
+    private static func separatingAnswers(_ events: [SessionEvent]) -> [SessionEvent] {
+        guard events.contains(where: { event in
+            (event.type != "acp_message" || event.acp?.toolCalls?.isEmpty == false || event.content == nil)
+                && event.acpAnswer != nil
+        }) else { return events }
+        var rows: [SessionEvent] = []
+        rows.reserveCapacity(events.count)
+        // A later tool-only update supersedes the call, not its earlier answer.
+        var seenCalls = Set<String>()
+        for var event in events.reversed() {
+            guard let text = event.acpAnswer else {
+                if event.type == "acp_tool", let calls = event.acp?.toolCalls {
+                    seenCalls.formUnion(calls.map(\.id))
+                }
+                rows.append(event)
+                continue
+            }
+            var answer = event
+            if event.type == "acp_tool" { answer.projectionKey = nil }
+            answer.type = "acp_message"
+            answer.content = text
+            answer.acp?.toolCalls = nil
+            if let calls = event.acp?.toolCalls?.filter({ seenCalls.insert($0.id).inserted }), !calls.isEmpty {
+                event.type = "acp_tool"
+                event.content = nil
+                event.acp?.toolCalls = calls
+                event.acp?.assistant = nil
+                event.acp?.assistantPhase = nil
+                rows.append(event)
+            }
+            rows.append(answer)
         }
+        return rows.reversed()
     }
 
     static func isCollapsibleWork(_ item: TimelineItem, timeline: TimelineBuild) -> Bool {

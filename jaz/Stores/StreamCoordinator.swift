@@ -517,7 +517,13 @@ final class StreamCoordinator {
             }
             return
         }
-        liveEvents[sessionID] = SessionEventLogic.merge(liveEvents[sessionID] ?? [], with: event)
+        // Keep numbered text deltas intact until they meet persisted history.
+        // Combining them here would lose the sequence of an overlapping prefix.
+        if event.durableSequence != nil, event.type == "acp_message" || event.type == "acp_thought" {
+            liveEvents[sessionID, default: []].append(event)
+        } else {
+            liveEvents[sessionID] = SessionEventLogic.merge(liveEvents[sessionID] ?? [], with: event)
+        }
         liveEventActivity[sessionID] = ParsedTimestamp.latest(
             liveEventActivity[sessionID],
             ParsedTimestamp(raw: event.at)
