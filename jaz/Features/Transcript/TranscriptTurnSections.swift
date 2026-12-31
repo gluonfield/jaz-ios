@@ -14,12 +14,6 @@ nonisolated enum TurnSection: Identifiable, Sendable {
     }
 }
 
-private extension SessionEvent {
-    nonisolated var isThoughtOrCommentary: Bool {
-        type == "acp_thought" || acp?.assistantPhase == .commentary
-    }
-}
-
 nonisolated struct LiveActivity: Sendable {
     var activeIDs: Set<String> = []
     var current: ACPToolCall?
@@ -29,7 +23,7 @@ nonisolated struct LiveActivity: Sendable {
         switch item {
         case let .tools(group, _, _): calls = group
         case let .event(event, _):
-            if event.isThoughtOrCommentary && item.id == liveRowID {
+            if event.type == "acp_thought" && item.id == liveRowID {
                 activeIDs.insert(item.id)
             }
             calls = event.acp?.toolCalls ?? []
@@ -57,7 +51,7 @@ nonisolated struct RunningTurn: Sendable {
         if let opener = turn.opener {
             sections.append(.item(opener))
         }
-        // Keep visible answers in place as the activity history grows.
+        // Commentary streams inline like answers. Only the finished turn folds it into work.
         var work: [TimelineItem] = []
         var insertion = sections.count
         for item in turn.items {
@@ -85,7 +79,7 @@ nonisolated enum TranscriptTurnSections {
         case let .event(event, _):
             guard case nil = event.permission, event.type != "artifact", event.type != "error",
                   SessionEventLogic.planSurface(from: event) == nil else { return false }
-            if event.isThoughtOrCommentary { return true }
+            if event.type == "acp_thought" { return true }
             return event.acp?.toolCalls?.isEmpty == false && (event.content ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }

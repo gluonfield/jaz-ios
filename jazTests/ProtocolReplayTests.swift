@@ -39,6 +39,31 @@ final class ProtocolReplayTests: XCTestCase {
         }
     }
 
+    func testLiveCommentaryAndAnswersStayInlineAcrossCorrectionsAndReconnect() throws {
+        let trace = try loadTrace("assistant-phases")
+        for index in trace.live.indices where trace.live[index].type == "acp_message" {
+            let timeline = TimelineBuilder.build(
+                messages: [], events: [], liveEvents: Array(trace.live[...index]), sessionID: "assistant-phases"
+            )
+            let running = RunningTurn(try XCTUnwrap(timeline.turns.first))
+            XCTAssertEqual(inlineText(running.sections), trace.prefix[index])
+            XCTAssertEqual(running.liveRowID, running.sections.last?.id)
+        }
+
+        let initial = try XCTUnwrap(trace.pages.first).want.events
+        let resumed = try XCTUnwrap(trace.pages.dropFirst().first).want.events
+        let beforeFinal = Array(resumed.prefix { $0.acp?.assistantPhase != .finalAnswer })
+        let timeline = TimelineBuilder.build(
+            messages: [], events: initial + beforeFinal, liveEvents: beforeFinal, sessionID: "assistant-phases"
+        )
+        let sections = RunningTurn(try XCTUnwrap(timeline.turns.first)).sections
+        XCTAssertEqual(inlineText(sections), ["I will check the source.", "One result."])
+        guard sections.count == 3, case let .work(work, _, _) = sections[1],
+              work.count == 1, case .tools = work[0] else {
+            return XCTFail("Only the tool should fold between the two live messages")
+        }
+    }
+
     func testAssistantPhasesKeepPartialAndFinalAnswersInlineAfterReloadAndStop() throws {
         let trace = try loadTrace("assistant-phases")
         for events in [trace.live, try XCTUnwrap(trace.pages.last).want.events, trace.live.filter { $0.acp?.assistantPhase != .finalAnswer }] {
@@ -52,12 +77,15 @@ final class ProtocolReplayTests: XCTestCase {
                 return XCTFail("Expected a commentary row inside the work disclosure")
             }
             XCTAssertEqual(commentary.content, "I will check the source.")
-            let visible = sections.compactMap { section -> String? in
-                guard case let .item(.event(event, _)) = section else { return nil }
-                return event.content
-            }
             let hasFinal = events.contains { $0.acp?.assistantPhase == .finalAnswer }
-            XCTAssertEqual(visible, hasFinal ? ["One result.", "Finished."] : ["One result."])
+            XCTAssertEqual(inlineText(sections), hasFinal ? ["One result.", "Finished."] : ["One result."])
+        }
+    }
+
+    private func inlineText(_ sections: [TurnSection]) -> [String] {
+        sections.compactMap { section in
+            guard case let .item(.event(event, _)) = section else { return nil }
+            return event.content
         }
     }
 
