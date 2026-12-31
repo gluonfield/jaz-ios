@@ -12,6 +12,7 @@ final class SessionStore {
     private let history = ThreadHistoryPagination()
 
     private(set) var sessions: [JazSession] = []
+    @ObservationIgnored var onThreadRefresh: (([JazSession], [JazSession]) -> Void)?
     private(set) var sessionItems: [SessionListItem] = []
     private(set) var archivedSessions: [JazSession] = []
     private(set) var archivedSessionItems: [SessionListItem] = []
@@ -147,6 +148,7 @@ final class SessionStore {
         }
         do {
             let loaded = try await repository.listSessions()
+            guard !Task.isCancelled, connection.repository === repository else { return }
             setSessions(loaded)
         } catch {
             sessionsError = error.localizedDescription
@@ -558,6 +560,7 @@ final class SessionStore {
 
         removeArchivedSession(id: session.id)
         if let index = sessions.firstIndex(where: { $0.id == session.id }) {
+            onThreadRefresh?([sessions[index]], [session])
             sessions[index] = session
         } else {
             sessions.insert(session, at: 0)
@@ -601,6 +604,7 @@ final class SessionStore {
 
     private func setSessions(_ loaded: [JazSession]) {
         let visible = archivingSessionIDs.isEmpty ? loaded : loaded.filter { !isBeingArchived($0) }
+        onThreadRefresh?(sessions, visible)
         sessions = visible
         sessionItems = SessionGrouping.groupForDisplay(visible)
         cache.setSessions(visible)
@@ -617,6 +621,7 @@ final class SessionStore {
         defer { sessionsRefreshInFlight = false }
         do {
             let loaded = try await repository.listSessions()
+            guard !Task.isCancelled, connection.repository === repository else { return }
             setSessions(loaded)
             sessionsError = nil
         } catch {

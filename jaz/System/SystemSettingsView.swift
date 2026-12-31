@@ -11,25 +11,18 @@ struct SystemSettingsView: View {
         NavigationStack {
             Form {
                 Section {
-                    if system.supportsPush {
-                        Toggle("Notifications", isOn: $system.notificationsEnabled)
-                            .onChange(of: system.notificationsEnabled) { _, _ in
-                                Task {
-                                    await system.activate()
-                                }
-                            }
-                        if system.notificationsEnabled && system.notificationStatus == .denied {
-                            Button("Allow Notifications in Settings", action: openSettings)
+                    Toggle("Notifications", isOn: $system.notificationsEnabled)
+                        .onChange(of: system.notificationsEnabled) { _, _ in
+                            Task { await system.activate() }
                         }
-                        if system.notificationsEnabled && !system.serverConfigured {
-                            Text("Your server needs Apple push configured to deliver notifications while Jaz is closed.")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    } else {
-                        Text("Push notifications aren’t supported by this server.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                    if system.notificationsEnabled && system.notificationStatus == .denied {
+                        Button("Allow Notifications in Settings", action: openSettings)
+                    }
+                } footer: {
+                    if system.notificationsEnabled && system.notificationStatus != .denied {
+                        Text(system.remoteDeliveryActive
+                            ? "Get notified when a thread or bot finishes."
+                            : "Jaz checks for finished threads and bots when iOS allows background refresh. Without Apple push, alerts may be delayed.")
                     }
                 }
                 Section {

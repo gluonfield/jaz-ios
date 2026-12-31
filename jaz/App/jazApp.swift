@@ -40,6 +40,7 @@ struct jazApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     SystemVisibility.conversationID = phase == .active ? visibleConversationID : nil
                     if phase == .background {
+                        services.system.scheduleCompletionRefresh()
                         Task {
                             await services.flushCache()
                         }
@@ -64,6 +65,10 @@ struct jazApp: App {
                         services.system.registrationFailed(message)
                     }
                 }
+        }
+        .backgroundTask(.appRefresh(CompletionRefresh.identifier)) { [services] in
+            await services.system.refreshCompletions()
+            await services.flushCache()
         }
     }
 

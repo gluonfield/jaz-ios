@@ -10,6 +10,7 @@ final class BotStore {
     private let cache: (any ThreadCache)?
 
     private(set) var bots: [Bot] = []
+    @ObservationIgnored var onBotRefresh: (([Bot], [Bot]) -> Void)?
     private(set) var hasLoaded = false
     private(set) var error: String?
     private(set) var pendingPosts: [String: [PendingGroupPost]] = [:]
@@ -146,6 +147,7 @@ final class BotStore {
             if startedListGeneration == listMutationGeneration {
                 let merged = mergeLoadedBots(loaded, startedGeneration: startedGeneration)
                 if merged != bots {
+                    onBotRefresh?(bots, merged)
                     bots = merged
                     cache?.setBots(merged)
                 }

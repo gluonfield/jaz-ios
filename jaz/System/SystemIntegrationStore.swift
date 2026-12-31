@@ -17,6 +17,10 @@ final class SystemIntegrationStore {
     private var generation = UUID()
     private var activationTask: Task<Void, Never>?
     private var actionID = UUID()
+    @ObservationIgnored private var lastAlerts: [String: Date] = [:]
+    private var registeredScope: String? {
+        didSet { defaults.set(registeredScope, forKey: "jaz.registeredPushScope") }
+    }
 
     private(set) var notificationStatus: UNAuthorizationStatus = .notDetermined
     private(set) var serverConfigured = false
@@ -29,7 +33,10 @@ final class SystemIntegrationStore {
     }
 
     var notificationsEnabled: Bool {
-        didSet { defaults.set(notificationsEnabled, forKey: "jaz.notificationsEnabled") }
+        didSet {
+            defaults.set(notificationsEnabled, forKey: "jaz.notificationsEnabled")
+            if !notificationsEnabled { CompletionRefresh.schedule(enabled: false) }
+        }
     }
 
     static var environment: String {
@@ -51,9 +58,16 @@ final class SystemIntegrationStore {
         self.bots = bots
         self.preferences = preferences
         self.defaults = defaults
+        registeredScope = defaults.string(forKey: "jaz.registeredPushScope")
         self.appIsActive = appIsActive
         replyOutbox = NotificationReplyOutbox(defaults: defaults)
         notificationsEnabled = defaults.object(forKey: "jaz.notificationsEnabled") as? Bool ?? true
+        sessions.onThreadRefresh = { [weak self] previous, current in
+            self?.notify(ConversationCompletion.threads(previous: previous, current: current))
+        }
+        bots.onBotRefresh = { [weak self] previous, current in
+            self?.notify(ConversationCompletion.bots(previous: previous, current: current))
+        }
         SystemAppDelegate.receiveToken = { [weak self] _ in
             Task {
                 await self?.activate()
@@ -87,11 +101,7 @@ final class SystemIntegrationStore {
             error = ""
             pushSupported = registration != nil
             replyOutbox.recover(server: repository.baseURL, preferences: preferences)
-            if let registration {
-                await configurePush(registration, isCurrent: isCurrent)
-            } else {
-                serverConfigured = false
-            }
+            await configurePush(registration, isCurrent: isCurrent)
             guard isCurrent() else { return }
             let pending = SystemAppDelegate.pendingNotifications
             SystemAppDelegate.pendingNotifications = []
@@ -103,14 +113,14 @@ final class SystemIntegrationStore {
         await task.value
     }
 
-    private func configurePush(_ registration: PushRegistrationAPI, isCurrent: () -> Bool) async {
+    private func configurePush(_ registration: PushRegistrationAPI?, isCurrent: () -> Bool) async {
         let center = UNUserNotificationCenter.current()
         let status = await center.notificationSettings().authorizationStatus
         guard isCurrent() else { return }
         notificationStatus = status
         // The notification delegate can silence only foreground deliveries.
         let canUseRemotePush = SystemNotificationDelivery.current == .standard
-        if canUseRemotePush && notificationsEnabled && notificationStatus == .notDetermined {
+        if canUseRemotePush && notificationsEnabled && notificationStatus == .notDetermined && appIsActive() {
             do {
                 _ = try await center.requestAuthorization(options: [.alert, .sound, .badge])
                 let updated = await center.notificationSettings().authorizationStatus
@@ -121,18 +131,29 @@ final class SystemIntegrationStore {
                 self.error = error.localizedDescription
             }
         }
-        let isAuthorized = notificationStatus == .authorized || notificationStatus == .provisional
+        guard let registration else {
+            serverConfigured = false
+            remoteDeliveryActive = false
+            return
+        }
+        // A cold launch can precede the token callback. Only change the
+        // registration on a definite outcome, not a failed status lookup.
         do {
             if !notificationsEnabled || (canUseRemotePush && !isAuthorized) {
                 try await registration.unregister()
+                guard isCurrent() else { return }
+                remoteDeliveryActive = false
             } else if canUseRemotePush {
                 UIApplication.shared.registerForRemoteNotifications()
                 if let token = SystemAppDelegate.token {
                     try await registration.register(token: token, environment: Self.environment)
+                    guard isCurrent() else { return }
+                    remoteDeliveryActive = notificationsEnabled && isAuthorized
                 }
             }
         } catch {
             guard isCurrent() else { return }
+            remoteDeliveryActive = false
             recordPushError(error)
         }
         guard isCurrent(), pushSupported else { return }
@@ -140,6 +161,7 @@ final class SystemIntegrationStore {
             let configured = try await registration.configured()
             guard isCurrent() else { return }
             serverConfigured = configured
+            if !configured { remoteDeliveryActive = false }
         } catch {
             guard isCurrent() else { return }
             recordPushError(error)
@@ -149,11 +171,57 @@ final class SystemIntegrationStore {
     private func recordPushError(_ failure: Error) {
         serverConfigured = false
         if let apiError = failure as? APIError, case let .http(status, _) = apiError, status == 404 || status == 501 {
+            remoteDeliveryActive = false
             pushSupported = false
             error = ""
         } else {
             error = failure.localizedDescription
         }
+    }
+
+    private(set) var remoteDeliveryActive: Bool {
+        get {
+            guard let scope = connection.cacheScopeKey else { return false }
+            return registeredScope == scope
+        }
+        set {
+            registeredScope = newValue ? connection.cacheScopeKey : nil
+        }
+    }
+
+    private var isAuthorized: Bool {
+        notificationStatus == .authorized || notificationStatus == .provisional
+    }
+
+    private var usesLocalAlerts: Bool {
+        notificationsEnabled && isAuthorized && !remoteDeliveryActive && connection.cacheScopeKey != nil
+    }
+
+    private func notify(_ changes: @autoclosure () -> [ConversationCompletion]) {
+        guard usesLocalAlerts, SystemNotificationDelivery.current == .standard,
+              let scope = connection.cacheScopeKey else { return }
+        let cutoff = Date(timeIntervalSinceNow: -3600)
+        for change in changes() where change.date > cutoff {
+            let key = "\(scope):\(change.id)"
+            guard change.date > (lastAlerts[key] ?? .distantPast) else { continue }
+            lastAlerts[key] = change.date
+            guard !appIsActive() || SystemVisibility.conversationID != change.id else { continue }
+            let request = change.request(installation: currentInstallationID)
+            UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+        }
+    }
+
+    func scheduleCompletionRefresh() {
+        CompletionRefresh.schedule(enabled: usesLocalAlerts)
+    }
+
+    func refreshCompletions() async {
+        notificationStatus = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        scheduleCompletionRefresh()
+        guard usesLocalAlerts, await connection.restoredRepository() != nil, !Task.isCancelled else { return }
+        async let threads: Void = sessions.refreshSessions()
+        async let chats: Void = bots.refresh()
+        _ = await (threads, chats)
     }
 
     /// The bots and chats Shortcuts can open; nil while no server is connected.
@@ -273,6 +341,9 @@ final class SystemIntegrationStore {
         activationTask = cleanup
         widgetReview = nil
         ArtifactCatalog.clear()
+        CompletionRefresh.schedule(enabled: false)
+        lastAlerts.removeAll()
+        remoteDeliveryActive = false
         SystemActionStore.conversations = []
         _ = SystemActionStore.takeRequest()
         SystemAppDelegate.pendingNotifications = []
@@ -285,6 +356,7 @@ final class SystemIntegrationStore {
 
     func registrationFailed(_ message: String) {
         guard supportsPush else { return }
+        remoteDeliveryActive = false
         error = message
     }
 
