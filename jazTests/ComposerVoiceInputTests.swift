@@ -437,6 +437,44 @@ final class ComposerVoiceInputTests: XCTestCase {
         XCTAssertEqual(cancelEngine.stopCaptureCalls, 1)
     }
 
+    func testWaveformMovesBetweenSamplesAndAcrossBarBoundaries() throws {
+        var signal = DictationWaveform()
+        signal.record(0, at: 0)
+        signal.record(0.2, at: 0.05)
+        let step = DictationWaveform.interval
+        let pitch = DictationWaveform.pitch
+        // Follow one bar as the next bar enters from the right.
+        func bar(at time: Double, index: Int) throws -> (x: Double, height: Double) {
+            var bars: [(Double, Double)] = []
+            signal.bars(at: time, width: 120) { x, height, opacity in
+                XCTAssertTrue((0...1).contains(opacity))
+                XCTAssertTrue((3...26).contains(height))
+                bars.append((x, height))
+            }
+            return try XCTUnwrap(bars.dropFirst(index).first)
+        }
+        let first = try bar(at: 5.25 * step, index: 3)
+        let next = try bar(at: 5.5 * step, index: 3)
+        let crossed = try bar(at: 6.25 * step, index: 4)
+        XCTAssertEqual(first.x - next.x, pitch / 4, accuracy: 0.001)
+        XCTAssertEqual(first.x - crossed.x, pitch, accuracy: 0.001)
+        XCTAssertEqual(first.height, crossed.height, accuracy: 0.001)
+        XCTAssertGreaterThan(first.height, 3)
+        XCTAssertLessThan(first.height, 26)
+    }
+
+    func testPreviewPreservesSpacingAndIgnoresOutdatedEndings() {
+        let preview = DictationPreview(text: "  Send to 李明。  ", ending: "李明。")
+        XCTAssertEqual(preview.prefix, "Send to ")
+        XCTAssertEqual(preview.prefix + preview.ending, preview.text)
+        let change = DictationPreview(text: "Send this to Sam", ending: "this to Sam", previous: "Send this to Jane")
+        XCTAssertEqual(change.prefix, "Send this to ")
+        XCTAssertEqual(change.ending, "Sam")
+        let corrected = DictationPreview(text: "Send to Sam", ending: "Samuel")
+        XCTAssertEqual(corrected.prefix, corrected.text)
+        XCTAssertEqual(corrected.ending, "")
+    }
+
     func testDictationStreamsLivePartialsAndClosesSilentlyWhenEmpty() async throws {
         let guardRef = IdleTimerGuard { _ in }
         var createdEngines: [StubDictationEngine] = []
@@ -456,12 +494,12 @@ final class ComposerVoiceInputTests: XCTestCase {
         try await waitUntil { dictation.phase == .recording }
 
         createdEngines[0].emit("Testing live", isFinal: false)
-        try await waitUntil { dictation.partialText == "Testing live" }
+        try await waitUntil { dictation.preview.text == "Testing live" }
 
         createdEngines[0].emit("Testing live transcript.", isFinal: true)
         dictation.finish()
         try await waitUntil { dictation.phase == nil }
-        XCTAssertEqual(dictation.partialText, "")
+        XCTAssertEqual(dictation.preview, DictationPreview())
         XCTAssertNil(dictation.error)
         XCTAssertEqual(delivered, ["Testing live transcript."])
 
@@ -471,7 +509,7 @@ final class ComposerVoiceInputTests: XCTestCase {
         try await waitUntil { dictation.phase == .recording }
         dictation.finish()
         try await waitUntil { dictation.phase == nil }
-        XCTAssertEqual(dictation.partialText, "")
+        XCTAssertEqual(dictation.preview, DictationPreview())
         XCTAssertNil(dictation.error)
         XCTAssertTrue(delivered.isEmpty)
     }
@@ -668,7 +706,7 @@ final class ComposerVoiceInputTests: XCTestCase {
         dictation.startWithDisposition { _, result in disposition = result }
         try await waitUntil { dictation.phase == .recording }
         engine.emit("unfinished", isFinal: false)
-        try await waitUntil { !dictation.partialText.isEmpty }
+        try await waitUntil { !dictation.preview.text.isEmpty }
         dictation.finishAndSend()
         try await waitUntil { dictation.phase == nil }
         XCTAssertEqual(disposition, .recoveredDraft)
@@ -695,7 +733,7 @@ final class ComposerVoiceInputTests: XCTestCase {
         dictation.startWithDisposition { delivered = $0; disposition = $1 }
         try await waitUntil { dictation.phase == .recording }
         engine.emit("Saved right before suspension", isFinal: false)
-        try await waitUntil { !dictation.partialText.isEmpty }
+        try await waitUntil { !dictation.preview.text.isEmpty }
 
         dictation.finishAndSend()
         XCTAssertEqual(events, ["beginBackgroundTask", "stopCapture"])

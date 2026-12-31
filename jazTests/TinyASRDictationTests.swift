@@ -2,6 +2,48 @@ import XCTest
 @testable import jaz
 
 final class TinyASRDictationTests: XCTestCase {
+    func testOnlyRevisableEndingIsHighlightedAndCommitsStayPreviews() throws {
+        var committed: [String] = []
+        let first = try XCTUnwrap(TinyASRWorker.applySessionEvents(
+            json: #"[{"type":"commit","words":[{"text":"Send"}]},{"type":"partial","open":[{"text":"this"},{"text":"to"}],"tail":[{"text":"my"},{"text":"team"}]}]"#,
+            committed: &committed
+        ))
+        XCTAssertEqual(first.text, "Send this to my team")
+        XCTAssertEqual(first.liveEnding, "this to my team")
+        let correction = try XCTUnwrap(TinyASRWorker.applySessionEvents(
+            json: #"[{"type":"partial","open":[{"text":"this"},{"text":"to"}],"tail":[{"text":"github"},{"text":"!","join":true}]}]"#,
+            committed: &committed
+        ))
+        XCTAssertEqual(correction.text, "Send this to GitHub!")
+        XCTAssertEqual(correction.liveEnding, "this to GitHub!")
+        let settled = try XCTUnwrap(TinyASRWorker.applySessionEvents(
+            json: #"[{"type":"commit","words":[{"text":"this"},{"text":"to"},{"text":"github!"}]}]"#,
+            committed: &committed
+        ))
+        XCTAssertEqual(settled.text, correction.text)
+        XCTAssertEqual(settled.liveEnding, "")
+        XCTAssertFalse(settled.isFinal)
+    }
+
+    func testLaterSessionEventsSupersedeTentativeWordsInTheSameBatch() throws {
+        var committed: [String] = []
+        let commit = try XCTUnwrap(TinyASRWorker.applySessionEvents(
+            json: #"[{"type":"partial","tail":[{"text":"Hello"}]},{"type":"commit","words":[{"text":"Hello"}]}]"#,
+            committed: &committed
+        ))
+        XCTAssertEqual(commit.text, "Hello")
+        XCTAssertTrue(commit.liveEnding.isEmpty)
+        let replacement = try XCTUnwrap(TinyASRWorker.applySessionEvents(
+            json: #"[{"type":"partial","tail":[{"text":"there"}]},{"type":"replace","words":[{"text":"Hi"}]}]"#,
+            committed: &committed
+        ))
+        XCTAssertEqual(replacement.text, "Hi")
+        XCTAssertTrue(replacement.liveEnding.isEmpty)
+        XCTAssertEqual(TinyASRWorker.applySessionEvents(json: #"[{"type":"replace","words":[]}]"#, committed: &committed)?.text, "")
+        XCTAssertEqual(TinyASRWorker.applySessionEvents(json: #"[{"type":"partial","tail":[]}]"#, committed: &committed)?.text, "")
+        XCTAssertNil(TinyASRWorker.applySessionEvents(json: #"[{"type":"eou"}]"#, committed: &committed))
+    }
+
     func testEmptyStopRunsWorkerTeardownWithoutReenteringItsQueue() async throws {
         // No model needed: even an empty worker executes the deferred cleanup.
         weak var released: TinyASRWorker?

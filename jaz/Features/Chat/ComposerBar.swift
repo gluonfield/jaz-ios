@@ -9,6 +9,7 @@ enum ComposerAction {
 
 struct ComposerBar<Options: View, Accessories: View>: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(SkillCatalogStore.self) private var skills
     @Environment(WorkspaceFileStore.self) private var files
     @Binding var draft: ComposerDraft
@@ -49,7 +50,14 @@ struct ComposerBar<Options: View, Accessories: View>: View {
                     .frame(height: 22)
                     .background(Capsule().fill(JazTheme.primary))
             }
-            if let recorder { recorder } else { inputRow }
+            ZStack(alignment: .bottom) {
+                if let recorder {
+                    recorder.transition(.opacity)
+                } else {
+                    inputRow.transition(.opacity)
+                }
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: recorder != nil)
         }
         .jazInputSurface(compact: true)
         .composerPopover(mentionPanel) {

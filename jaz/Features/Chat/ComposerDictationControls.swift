@@ -31,7 +31,12 @@ extension View {
 
 /// One recording strip for composer and background bot dictation.
 struct ComposerDictationControls: View {
-    var dictation: ComposerDictation
+    let dictation: ComposerDictation
+    // Freeze the outgoing text and status during the transition back to the draft.
+    private let preview: DictationPreview
+    private let phase: ComposerDictation.Phase?
+    private let sendRequested: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var isSending: Bool
     var cancelAction: () -> Void
     var onStop: () -> Void
@@ -40,6 +45,9 @@ struct ComposerDictationControls: View {
 
     init(dictation: ComposerDictation) {
         self.dictation = dictation
+        preview = dictation.preview
+        phase = dictation.phase
+        sendRequested = dictation.sendRequested
         isSending = false
         cancelAction = dictation.cancel
         onStop = dictation.finish
@@ -47,7 +55,7 @@ struct ComposerDictationControls: View {
     }
 
     init(botDictation: BotDictationStore, onSend: @escaping () -> Void) {
-        self.dictation = botDictation.recorder
+        self.init(dictation: botDictation.recorder)
         isSending = botDictation.recording?.sending == true
         cancelAction = botDictation.cancel
         onStop = botDictation.stop
@@ -55,10 +63,10 @@ struct ComposerDictationControls: View {
     }
 
     private var label: String {
-        if isSending || dictation.sendRequested {
+        if isSending || sendRequested {
             return "Sending…"
         }
-        switch dictation.phase {
+        switch phase {
         case .transcribing:
             return "Transcribing…"
         default:
@@ -67,13 +75,11 @@ struct ComposerDictationControls: View {
     }
 
     var body: some View {
-        let preview = dictation.partialText.trimmed
         VStack(alignment: .leading, spacing: 4) {
-            if !preview.isEmpty {
+            if !preview.text.isEmpty {
                 ScrollView(.vertical, showsIndicators: false) {
-                    Text(preview)
+                    DictationPreviewText(preview: preview)
                         .font(.body)
-                        .foregroundStyle(JazTheme.ink)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .defaultScrollAnchor(.bottom)
@@ -81,15 +87,17 @@ struct ComposerDictationControls: View {
                 .frame(maxHeight: previewHeight)
                 .padding(.horizontal, 12)
                 .padding(.top, 8)
+                .transition(.opacity)
             }
             HStack(spacing: 2) {
                 if !isSending {
                     ComposerActionButton(icon: "xmark", size: 15, fill: .clear, ink: JazTheme.ink, action: cancelAction)
-                        .accessibilityLabel(dictation.phase == .downloading ? "Cancel download" : "Cancel dictation")
+                        .accessibilityLabel(phase == .downloading ? "Cancel download" : "Cancel dictation")
                 }
-                switch dictation.phase {
+                switch phase {
                 case .recording:
                     DictationMeter(dictation: dictation)
+                        .transition(.opacity)
                     ComposerActionButton(icon: "square.fill", size: 12, action: onStop)
                         .accessibilityLabel("Stop and edit dictation")
                     ComposerActionButton(icon: "arrow.up", size: 19, fill: .blue, ink: .white, action: onSend)
@@ -104,40 +112,50 @@ struct ComposerDictationControls: View {
                     }
                     .frame(maxWidth: .infinity, minHeight: InputSurface.compactRowHeight)
                     .padding(.trailing, isSending ? 0 : 44)
+                    .transition(.opacity)
                 }
             }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: phase)
         }
-        .sensoryFeedback(.impact(weight: .light), trigger: isSending || dictation.sendRequested)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: preview.text.isEmpty)
+        .sensoryFeedback(.impact(weight: .light), trigger: isSending || sendRequested)
     }
 }
 
-private struct DictationMeter: View {
-    let dictation: ComposerDictation
-    @State private var samples: [Double] = []
+struct DictationPreview: Equatable {
+    let text: String
+    let ending: String
+    var prefix: String { String(text.dropLast(ending.count)) }
+
+    init(text: String = "", ending: String = "", previous: String = "") {
+        self.text = text.trimmed
+        let suffix = ending.trimmed
+        // Only tint the changed part of the recognizer's open phrase, never a committed word.
+        let unchanged = self.text.commonPrefix(with: previous)
+        let changed = self.text.dropFirst(unchanged.count)
+        self.ending = self.text.hasSuffix(suffix) ? String(changed.suffix(suffix.count)).trimmed : ""
+    }
+}
+
+private struct DictationPreviewText: View {
+    let preview: DictationPreview
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Canvas { context, size in
-            let count = Int(size.width / 6)
-            for index in 0..<count {
-                let offset = samples.count - count + index
-                let level = offset < 0 ? 0 : samples[offset]
-                let height = 3 + CGFloat(min(1, level * 6)) * 23
-                let rect = CGRect(x: CGFloat(index) * 6, y: (size.height - height) / 2, width: 3, height: height)
-                context.fill(Path(roundedRect: rect, cornerRadius: 1.5), with: .color(JazTheme.ink2))
+        let blue = scheme == .dark ? Color(red: 0.42, green: 0.73, blue: 1) : Color(red: 0.04, green: 0.34, blue: 0.76)
+        let prefix = Text(verbatim: preview.prefix)
+        let ending = Text(verbatim: preview.ending)
+        // Identical wrapping in both layers. Only the revisable words crossfade.
+        Text("\(prefix)\(ending.foregroundStyle(.clear))")
+            .foregroundStyle(JazTheme.ink)
+            .overlay(alignment: .topLeading) {
+                Text("\(prefix.foregroundStyle(.clear))\(ending.foregroundStyle(blue))")
+                    .contentTransition(.opacity)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: preview)
+                    .accessibilityHidden(true)
             }
-        }
-        .frame(height: 32)
-        .task(id: reduceMotion) {
-            samples = []
-            while !Task.isCancelled && !reduceMotion {
-                samples.append(dictation.level)
-                if samples.count > 256 { samples.removeFirst() }
-                try? await Task.sleep(for: .milliseconds(65))
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Listening")
-        .accessibilityAddTraits(.updatesFrequently)
+            .accessibilityLabel(preview.text)
+            .accessibilityAddTraits(.updatesFrequently)
     }
 }

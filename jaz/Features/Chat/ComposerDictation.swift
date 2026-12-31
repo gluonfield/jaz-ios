@@ -19,9 +19,10 @@ private nonisolated struct ComposerDictationError: LocalizedError {
     }
 }
 
-struct ComposerDictationFragment: Sendable, Equatable {
+nonisolated struct ComposerDictationFragment: Sendable, Equatable {
     let text: String
     let isFinal: Bool
+    var liveEnding = ""
 }
 
 struct ComposerDictationTranscriptBuffer: Equatable {
@@ -96,7 +97,7 @@ final class ComposerDictation {
 
     private(set) var phase: Phase?
     private(set) var level: Double = 0
-    private(set) var partialText = ""
+    private(set) var preview = DictationPreview()
     enum Disposition: Equatable { case draft, recoveredDraft, send }
     private(set) var sendRequested = false
     var error: String?
@@ -142,7 +143,7 @@ final class ComposerDictation {
         phase = .starting
         sendRequested = false
         level = 0
-        partialText = ""
+        preview = DictationPreview()
         error = nil
         let run = ActiveRun(
             owner: self,
@@ -182,7 +183,7 @@ final class ComposerDictation {
         activeRun = nil
         phase = nil
         level = 0
-        partialText = ""
+        preview = DictationPreview()
         cancelled?.tearDown(cancelEngine: true)
     }
 
@@ -209,9 +210,9 @@ final class ComposerDictation {
         level = value
     }
 
-    fileprivate func updatePartialText(_ text: String, from run: ActiveRun) {
+    fileprivate func updatePreview(_ text: String, ending: String, from run: ActiveRun) {
         guard activeRun === run else { return }
-        partialText = text
+        preview = DictationPreview(text: text, ending: ending, previous: preview.text)
     }
 
     fileprivate func complete(
@@ -224,7 +225,7 @@ final class ComposerDictation {
         activeRun = nil
         phase = nil
         level = 0
-        partialText = ""
+        preview = DictationPreview()
         run.tearDown(cancelEngine: false)
         // A partial transcript recovered after a failure is only safe as a draft.
         let disposition: Disposition = failureMessage != nil ? .recoveredDraft : (sendRequested ? .send : .draft)
@@ -349,7 +350,7 @@ private final class ActiveRun {
                 for try await fragment in stream {
                     guard let self, !tornDown else { break }
                     transcriptBuffer.append(fragment)
-                    owner?.updatePartialText(transcriptBuffer.resolvedText, from: self)
+                    owner?.updatePreview(transcriptBuffer.resolvedText, ending: fragment.liveEnding, from: self)
                 }
             }
             defer {
@@ -593,7 +594,7 @@ private final class TinyASRComposerDictationEngine: ComposerDictationEngine {
                     let samples = Array(UnsafeBufferPointer(start: ptr, count: Int(audio.buffer.frameLength)))
                     worker?.enqueue(samples) { [weak self] partial in
                         Task { @MainActor [weak self] in
-                            self?.continuation?.yield(ComposerDictationFragment(text: partial, isFinal: false))
+                            self?.continuation?.yield(partial)
                         }
                     }
                 }
@@ -738,7 +739,7 @@ nonisolated final class TinyASRWorker: @unchecked Sendable {
         cancelled.store(true, ordering: .relaxed)
     }
 
-    func enqueue(_ samples: [Float], onPartial: @escaping @Sendable (String) -> Void) {
+    func enqueue(_ samples: [Float], onPartial: @escaping @Sendable (ComposerDictationFragment) -> Void) {
         queue.async { [weak self] in
             guard let self, !cancelled.load(ordering: .relaxed), let session else { return }
             if !overflowed {
@@ -753,7 +754,7 @@ nonisolated final class TinyASRWorker: @unchecked Sendable {
                 tinyasr_session_push(session, buf.baseAddress, buf.count)
             }) else { return }
             if let partial = Self.applySessionEvents(json: String(cString: jsonPtr), committed: &committedWords) {
-                onPartial(TinyASRCatalog.canonicalize(partial))
+                onPartial(partial)
             }
         }
     }
@@ -872,32 +873,34 @@ nonisolated final class TinyASRWorker: @unchecked Sendable {
         return flattenWords(dtos)
     }
 
-    private static func applySessionEvents(json: String, committed: inout [String]) -> String? {
+    static func applySessionEvents(json: String, committed: inout [String]) -> ComposerDictationFragment? {
         guard let data = json.data(using: .utf8),
               let events = try? JSONDecoder().decode([EventDTO].self, from: data)
         else { return nil }
-        var partial: String?
-        var committedChanged = false
+        // nil means no update. An explicit empty list withdraws the previous guess.
+        var tentative: [String]?
         for event in events {
             switch event.type {
             case "commit":
                 let words = flattenWords(event.words ?? [])
                 if !words.isEmpty {
                     committed.append(contentsOf: words)
-                    committedChanged = true
+                    tentative = []
                 }
             case "replace":
                 committed = flattenWords(event.words ?? [])
-                committedChanged = true
+                tentative = []
             case "partial":
-                let combined = committed + flattenWords(event.open ?? []) + flattenWords(event.tail ?? [])
-                partial = joinWords(combined)
+                tentative = flattenWords(event.open ?? []) + flattenWords(event.tail ?? [])
             default:
                 break
             }
         }
-        let candidate = partial ?? (committedChanged ? joinWords(committed) : nil)
-        return candidate.flatMap { $0.trimmed.isEmpty ? nil : $0 }
+        guard let words = tentative else { return nil }
+        let text = TinyASRCatalog.canonicalize(joinWords(committed + words))
+        // A streaming commit is still a preview until the full pass completes.
+        let ending = TinyASRCatalog.canonicalize(joinWords(words))
+        return ComposerDictationFragment(text: text, isFinal: false, liveEnding: ending)
     }
 
     private static func flattenWords(_ dtos: [WordDTO]) -> [String] {
