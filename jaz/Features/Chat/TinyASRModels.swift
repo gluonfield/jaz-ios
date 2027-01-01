@@ -41,7 +41,7 @@ nonisolated enum TinyASRCatalog {
     static let baseURLString = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/\(commit)"
     static let defaultPackID = "en-es-it-pt"
     static let defaultLang = "en"
-    static let contextScore: Float = 2.0
+    static let contextScore: Float = 1.2
 
     static let vadAsset = TinyASRAsset(
         path: "models/silero_vad.onnx.gz",
@@ -50,12 +50,13 @@ nonisolated enum TinyASRCatalog {
         sha256: "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13"
     )
 
-    // Capped at tinyasr's MAX_PHRASES (32) so every term enters the Aho-Corasick context graph.
+    // Capped at tinyasr's MAX_PHRASES (32) and kept to distinct technical terms
+    // so everyday English words are not distorted by prefix boosting.
     static let techVocabulary: [String] = [
         "Tauri", "OpenCode", "Cloudflare", "Cloudflare Tunnel",
         "Kubernetes", "kubectl", "gVisor", "PostgreSQL",
         "SQLite", "WebSocket", "OAuth", "Tailwind",
-        "Vite", "TypeScript", "JavaScript", "Rust",
+        "Vite", "TypeScript", "JavaScript",
         "Electron", "SwiftUI", "Next.js", "Anthropic",
         "OpenAI", "Codex", "Antigravity", "TinyASR",
         "SpeechAnalyzer", "DictationTranscriber", "GraphQL", "Docker",

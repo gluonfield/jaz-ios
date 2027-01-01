@@ -681,6 +681,7 @@ nonisolated final class TinyASRWorker: @unchecked Sendable {
     private static let trailPadSamples = sampleRate * 300 / 1_000
     private static let maxFullPassSamples = sampleRate * 300
     private static let shortClipRMSThreshold: Float = 0.005
+    private static let finalBeam: UInt32 = 8
 
     private let queue = DispatchQueue(label: "dev.jaz.tinyasr", qos: .userInitiated)
     private let cancelled = Atomic(false)
@@ -710,7 +711,7 @@ nonisolated final class TinyASRWorker: @unchecked Sendable {
         tinyasr_set_threads(loaded, 4)
         self.models = loaded
         guard let sess = lang.withCString({ lPtr in
-            tinyasr_session_new(loaded, lPtr, nil, 4, 0, &err, err.count)
+            tinyasr_session_new(loaded, lPtr, nil, Self.finalBeam, 0, &err, err.count)
         }) else {
             throw ComposerDictationError("Try another language in Transcription settings.")
         }
@@ -820,7 +821,7 @@ nonisolated final class TinyASRWorker: @unchecked Sendable {
         let padded = padAudio(samples)
         var err = [CChar](repeating: 0, count: 512)
         guard let file = lang.withCString({ lPtr in
-            tinyasr_file_new(models, lPtr, 4, &err, err.count)
+            tinyasr_file_new(models, lPtr, Self.finalBeam, &err, err.count)
         }) else {
             throw ComposerDictationError("Transcription failed. Try again.")
         }
@@ -842,7 +843,7 @@ nonisolated final class TinyASRWorker: @unchecked Sendable {
             let rawPtr = lang.withCString { lPtr in
                 phrasesNL.withCString { pPtr in
                     padded.withUnsafeBufferPointer { buf in
-                        tinyasr_transcribe_raw(models, lPtr, buf.baseAddress, buf.count, 4, pPtr, TinyASRCatalog.contextScore, &err, err.count)
+                        tinyasr_transcribe_raw(models, lPtr, buf.baseAddress, buf.count, Self.finalBeam, pPtr, TinyASRCatalog.contextScore, &err, err.count)
                     }
                 }
             }
