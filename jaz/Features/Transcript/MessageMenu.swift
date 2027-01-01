@@ -14,7 +14,8 @@ struct MessageMenu<Content: View, Menu: View>: View {
         message(removing: slice.outside)
             // iOS uses this shape for the whole animation. It must describe
             // the bounded source here, never the full height of a tall bubble.
-            .contentShape([.interaction, .contextMenuPreview], Rectangle())
+            .contentShape(.interaction, Rectangle())
+            .contentShape(.contextMenuPreview, MessageBubbleLook.shape)
             .contextMenu(menuItems: menu) {
                 // iOS hosts the preview separately. Restore the same stores,
                 // typography and line wrapping the reader sees in the chat.

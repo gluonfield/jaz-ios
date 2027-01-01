@@ -2,6 +2,8 @@ import SwiftUI
 
 /// How a message bubble is drawn and how much of its row it may take.
 struct MessageBubbleLook: Equatable {
+    static let shape = RoundedRectangle(cornerRadius: JazTheme.radiusBubble, style: .continuous)
+
     var inset: CGFloat
     var fill: Color
     /// The share of the row the bubble may take.
@@ -30,10 +32,7 @@ extension View {
     func messageBubble(_ look: MessageBubbleLook) -> some View {
         padding(.horizontal, look.inset)
             .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: JazTheme.radiusBubble, style: .continuous)
-                    .fill(look.fill)
-            )
+            .background(MessageBubbleLook.shape.fill(look.fill))
     }
 }
 
