@@ -440,18 +440,20 @@ nonisolated enum BotDirectory {
         return faces.isEmpty ? [bot.avatar] : Array(faces.prefix(2))
     }
 
-    /// A preview as plain text: links read as their labels, so a mention
-    /// reads "@Name", and emphasis and code marks drop.
+    /// The bot list, VoiceOver and completion notifications share the same
+    /// one-line reply. Either backend may clip it inside a link destination.
     static func plainPreview(_ text: String) -> String {
-        let unlinked = text.replacingOccurrences(
-            of: #"\[([^\]]*)\]\([^)]*\)"#,
-            with: "$1",
+        let message = text.replacingOccurrences(
+            of: #"!?\[([^\]]*)\]\([^)]*…$"#,
+            with: "$1…",
             options: .regularExpression
         )
-        return unlinked
-            .replacingOccurrences(of: "**", with: "")
-            .replacingOccurrences(of: "__", with: "")
-            .replacingOccurrences(of: "`", with: "")
+        let lines = message.split(whereSeparator: \.isNewline).map { line in
+            let markdown = String(line)
+            guard let parsed = try? AttributedString(markdown: markdown) else { return markdown }
+            return String(parsed.characters)
+        }
+        return lines.joined(separator: " ").split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
     /// A group mentions its members; a bot can mention any other bot.
