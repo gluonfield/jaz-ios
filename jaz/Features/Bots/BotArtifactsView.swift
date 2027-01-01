@@ -38,9 +38,15 @@ struct BotArtifactsView: View {
 
     private func tile(_ item: BotArtifact) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            AppPreview(kind: .artifact, source: item.previewSource(botID: botID), widget: item.widget)
-                .clipShape(RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous))
-                .padding(.bottom, 4)
+            Group {
+                if let widget = item.widget {
+                    AppThumbnail(kind: .artifact, content: .html(widget.widgetCode))
+                } else {
+                    AppPreview(kind: .artifact, source: .init(id: item.id, contentKey: .updatedAt(item.updatedAt)))
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: JazTheme.radiusControl, style: .continuous))
+            .padding(.bottom, 4)
             Text(item.title)
                 .font(JazFont.ui(14, weight: .medium))
                 .foregroundStyle(JazTheme.ink)

@@ -140,14 +140,42 @@ final class BotPanelTests: XCTestCase {
         failOlder = true
         await panel.load(.tasks, older: true)
         XCTAssertEqual(panel.threads, page)
-        XCTAssertEqual(panel.errors[.tasks]?.older, true)
+        XCTAssertNotNil(panel.loads[.tasks]?.error)
+        XCTAssertEqual(panel.loads[.tasks]?.older, true)
         failOlder = false
         await panel.load(.tasks, older: true)
         await panel.load(.tasks)
         XCTAssertEqual(limits, ["50", "100", "100", "100"])
-        XCTAssertNil(panel.errors[.tasks])
+        XCTAssertNil(panel.loads[.tasks])
         XCTAssertNil(panel.threads?.more)
         XCTAssertEqual(panel.threads?.threads.map(\.id), ["worker-7", "worker-6", "worker-5", "worker-4", "worker-3"])
+    }
+
+    func testRefreshAfterAnswerSupersedesHistoryWithoutLosingTheLargerWindow() async throws {
+        let panel = store.panel("bot-1")
+        await panel.load(.tasks)
+        let started = expectation(description: "History request started")
+        var resumeHistory: CheckedContinuation<Void, Never>?
+        StubBackendURLProtocol.handler = { [unowned self] request in
+            let response = try self.respond(to: request)
+            if self.limits.count == 2 {
+                await withCheckedContinuation { continuation in
+                    resumeHistory = continuation
+                    started.fulfill()
+                }
+            }
+            return response
+        }
+
+        let older = Task { await panel.load(.tasks, older: true) }
+        await fulfillment(of: [started], timeout: 3)
+        answers = ["Europe"]
+        await panel.load(.tasks)
+        resumeHistory?.resume()
+        await older.value
+        XCTAssertEqual(limits, ["50", "100", "100"])
+        XCTAssertEqual(panel.threads?.threads.first?.section, .working)
+        XCTAssertEqual(panel.threads?.threads.last?.id, "worker-3")
     }
 
     func testCloudBotQuestionUsesItsOwnerAndStructuredAnswers() async throws {
@@ -271,10 +299,8 @@ final class BotPanelTests: XCTestCase {
         try await withDetails { window, _ in
             try select(.artifacts, in: window)
             try await checkAppearance(window, name: "artifacts", showing: "Daily totals") { scheme in
-                guard let items = self.store.panel("bot-1").artifacts?.items, items.count == 2 else { return false }
-                return items.allSatisfy { item in
-                    let key = AppPagePreviewRenderer.Key(source: item.previewSource(botID: "bot-1"), colorScheme: scheme)
-                    return AppPagePreviewRenderer.shared.cached(key) != nil
+                [self.summaryHTML, self.widgetHTML].allSatisfy { html in
+                    AppPagePreviewRenderer.shared.cached(.init(html: html, colorScheme: scheme)) != nil
                 }
             }
             for (name, content) in [("Week in focus", "Weekly target"), ("Daily totals", "Orders today")] {
@@ -523,10 +549,7 @@ final class BotPanelTests: XCTestCase {
         case ("POST", "/v1/apps/app_summary/ticket"):
             return (200, Data(#"{"ticket":"read-summary","entry_path":"index.html"}"#.utf8))
         case ("GET", "/app-content/app_summary"):
-            return (200, Data(#"""
-            <body style="background:#e1efe9;color:#054939;font:26px system-ui;padding:24px">Orders today<h1 style="margin:6px 0">1,247</h1>
-            <svg width="330" height="92"><path stroke="#318067" stroke-width="7" fill="none" d="M0 84L55 40L102 57L187 24L242 38L322 4"/></svg>
-            """#.utf8))
+            return (200, Data(summaryHTML.utf8))
         case ("GET", "/v1/loops"):
             let status = ran ? "starting" : "ok"
             let routineStatus = routinePaused ? "paused" : "active"
@@ -563,6 +586,11 @@ final class BotPanelTests: XCTestCase {
             return (404, Data("{}".utf8))
         }
     }
+
+    private let summaryHTML = #"""
+    <body style="background:#e1efe9;color:#054939;font:26px system-ui;padding:24px">Orders today<h1 style="margin:6px 0">1,247</h1>
+    <svg width="330" height="92"><path stroke="#318067" stroke-width="7" fill="none" d="M0 84L55 40L102 57L187 24L242 38L322 4"/></svg>
+    """#
 
     private let widgetHTML = "<div style='background:#ebe6ff;color:#433573;font:32px system-ui;padding:24px;height:100vh'>Weekly target<h1 style='margin:4px 0'>78%</h1><progress value='78' max='100'></progress></div>"
 

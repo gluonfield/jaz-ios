@@ -37,41 +37,44 @@ nonisolated struct BotThreadRow: Decodable, Identifiable, Equatable, Sendable {
 }
 
 /// /artifacts lists only published artifact apps and presented widgets.
-/// A saved app takes the place of its widget, even across page boundaries.
 nonisolated struct BotArtifactPage: Decodable, Sendable {
     let items: [BotArtifact]
     let next: String?
+}
 
-    func following(_ earlier: [BotArtifact]) -> Self {
-        var merged: [BotArtifact] = []
-        var positions: [String: Int] = [:]
-        for item in earlier + items {
+/// Index each page once. A saved app replaces its widget in place even
+/// when they arrive on different pages.
+nonisolated struct BotArtifactFeed {
+    private(set) var items: [BotArtifact] = []
+    private(set) var next: String?
+    private var positions: [String: Int] = [:]
+
+    init(_ page: BotArtifactPage) {
+        append(page)
+    }
+
+    mutating func append(_ page: BotArtifactPage) {
+        for item in page.items {
             let key = item.sourceKey?.nilIfEmpty ?? item.widget?.sourceKey ?? item.id
             if let index = positions[key] {
-                if merged[index].widget != nil && item.widget == nil {
-                    merged[index] = item
+                if items[index].widget != nil && item.widget == nil {
+                    items[index] = item
                 }
             } else {
-                positions[key] = merged.count
-                merged.append(item)
+                positions[key] = items.count
+                items.append(item)
             }
         }
-        return Self(items: merged, next: next)
+        next = page.next
     }
 }
 
-nonisolated struct BotArtifact: Decodable, Hashable, Identifiable, Sendable {
+nonisolated struct BotArtifact: Decodable, Identifiable, Sendable {
     let id: String
     let title: String
     let updatedAt: String
     let sourceKey: String?
     let widget: ArtifactEvent?
-
-    func previewSource(botID: String) -> AppContentSource {
-        // Widget ids are sequence numbers local to a single bot.
-        let key = widget == nil ? id : "\(botID):\(id)"
-        return AppContentSource(id: key, contentKey: .updatedAt(updatedAt))
-    }
 
     enum CodingKeys: String, CodingKey {
         case id, title, widget

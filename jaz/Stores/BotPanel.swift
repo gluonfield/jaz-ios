@@ -14,22 +14,26 @@ final class BotPanel {
         case identity = "Identity"
     }
 
-    struct LoadFailure {
-        let message: String
+    /// A tab has at most one current request. Keep a failed request so
+    /// retry uses the same history window or cursor.
+    struct Load {
+        let id = UUID()
         let older: Bool
+        var error: String?
+
+        var loadingOlder: Bool { older && error == nil }
     }
 
     let botID: String
     private(set) var threads: BotThreadPage?
-    private(set) var artifacts: BotArtifactPage?
+    private(set) var artifacts: BotArtifactFeed?
     private(set) var routines: [BotRoutine]?
     private(set) var files: [BotFileName: BotFile]?
     private(set) var runs: [String: [RoutineRun]] = [:]
-    private(set) var errors: [Tab: LoadFailure] = [:]
-    private(set) var loadingOlder: Set<Tab> = []
+    private(set) var loads: [Tab: Load] = [:]
 
-    @ObservationIgnored private var threadLimit = 50
-    @ObservationIgnored private var requests: [Tab: UUID] = [:]
+    private static let historyStep = 50
+    @ObservationIgnored private var threadLimit = BotPanel.historyStep
     private var drafts: [BotFileName: BotFileDraft] = [:]
     /// Moves on after every action, so a load that set out before it cannot
     /// put back what the action changed.
@@ -69,51 +73,63 @@ final class BotPanel {
     /// Only visible lists poll. Older thread requests widen the history
     /// window, while artifacts use an opaque cursor and append in place.
     func keepLoaded(_ tab: Tab) async {
+        await load(tab)
+        guard tab == .tasks || tab == .routines else { return }
         while !Task.isCancelled {
-            await load(tab)
-            guard tab == .tasks || tab == .routines else { return }
             do {
                 try await Task.sleep(for: .seconds(isBusy(tab) ? 3 : 15))
             } catch {
                 return
             }
+            // Polls never overtake an explicit load. A transient refresh
+            // failure can recover on the next tick.
+            if let load = loads[tab], load.error == nil || load.older { continue }
+            await load(tab)
         }
     }
 
     func load(_ tab: Tab, older: Bool = false) async {
-        guard !loadingOlder.contains(tab) else { return }
-        if older { loadingOlder.insert(tab) }
-        defer {
-            if older { loadingOlder.remove(tab) }
-        }
-        let id = UUID()
-        requests[tab] = id
+        // An answer can arrive mid-pagination. Fetch the wider window
+        // again so the pre-answer response cannot restore the question.
+        let request = Load(older: older || loads[tab]?.loadingOlder == true)
+        loads[tab] = request
         let started = generation
+        func current() -> Bool {
+            !Task.isCancelled && loads[tab]?.id == request.id && (tab != .routines || started == generation)
+        }
+        defer {
+            if loads[tab]?.id == request.id, loads[tab]?.error == nil { loads[tab] = nil }
+        }
         do {
             guard let repo = connection.repository else { throw APIError.missingRepository }
             switch tab {
             case .tasks:
-                let limit = threadLimit + (older ? 50 : 0)
+                let limit = threadLimit + (request.older ? Self.historyStep : 0)
                 let page = try await repo.botThreads(botID: botID, limit: limit)
-                guard !Task.isCancelled, requests[tab] == id else { return }
+                guard current() else { return }
                 threadLimit = limit
                 if threads != page { threads = page }
             case .artifacts:
-                let previous = older ? artifacts : nil
-                let page = try await repo.botArtifacts(botID: botID, before: previous?.next)
-                guard !Task.isCancelled, requests[tab] == id else { return }
-                artifacts = page.following(previous?.items ?? [])
+                let cursor = request.older ? artifacts?.next : nil
+                let page = try await repo.botArtifacts(botID: botID, before: cursor)
+                guard current() else { return }
+                if cursor == nil {
+                    artifacts = BotArtifactFeed(page)
+                } else {
+                    artifacts?.append(page)
+                }
             case .routines:
                 let loaded = try await repo.botRoutines(botID: botID)
-                guard !Task.isCancelled, requests[tab] == id, started == generation else { return }
+                guard current() else { return }
                 if routines != loaded { routines = loaded }
             case .identity:
-                try await fetchFiles()
+                let loaded = try await readFiles()
+                guard current() else { return }
+                files = loaded
             }
-            if errors[tab] != nil { errors[tab] = nil }
         } catch {
-            guard !Task.isCancelled, requests[tab] == id else { return }
-            errors[tab] = LoadFailure(message: error.localizedDescription, older: older)
+            guard current() else { return }
+            loads[tab]?.error = error.localizedDescription
         }
     }
 
@@ -138,12 +154,9 @@ final class BotPanel {
         runs[routineID] = loaded
     }
 
-    private func fetchFiles() async throws {
+    private func readFiles() async throws -> [BotFileName: BotFile] {
         let loaded = try await attempt { try await $0.botFiles.list(botID: self.botID) }.get()
-        let byName = Dictionary(loaded.map { ($0.name, $0) }, uniquingKeysWith: { _, last in last })
-        if files != byName {
-            files = byName
-        }
+        return Dictionary(loaded.map { ($0.name, $0) }, uniquingKeysWith: { _, last in last })
     }
 
     func draftState(_ name: BotFileName) -> BotFileDraft.State? {
@@ -225,7 +238,10 @@ final class BotPanel {
         if let draft = drafts[name], draft.isPending {
             return draft
         }
-        try await fetchFiles()
+        // A draft starts with a fresh version. A pending identity-tab
+        // request must not overwrite it after the editor opens.
+        loads[.identity] = nil
+        files = try await readFiles()
         guard let file = files?[name] else { throw APIError.invalidResponse }
         let draft = BotFileDraft(file: file, botID: botID, connection: connection) { [weak self] file in
             self?.files?[file.name] = file

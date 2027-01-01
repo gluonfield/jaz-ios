@@ -5,59 +5,80 @@ struct BotTaskSections: View {
     let page: BotThreadPage
     let onOpenThread: (String) -> Void
 
-    @State private var folded: Set<BotThreadRow.Section> = [.resolved, .stopped]
-
     var body: some View {
         ForEach(BotThreadRow.Section.allCases, id: \.self) { section in
-            let rows = page.threads.filter { $0.section == section }
-            let questions = section == .waiting ? page.questions ?? [] : []
-            let count = rows.count + questions.count
+            BotThreadSection(
+                panel: panel,
+                section: section,
+                rows: page.threads.filter { $0.section == section },
+                questions: section == .waiting ? page.questions ?? [] : [],
+                onOpenThread: onOpenThread
+            )
+        }
+    }
+}
+
+private struct BotThreadSection: View {
+    let panel: BotPanel
+    let section: BotThreadRow.Section
+    let rows: [BotThreadRow]
+    let questions: [SessionEvent]
+    let onOpenThread: (String) -> Void
+
+    @State private var disclosure: Bool?
+    private var count: Int { rows.count + questions.count }
+    private var history: Bool { section == .resolved || section == .stopped }
+    private var expanded: Bool { disclosure ?? !history }
+
+    var body: some View {
+        Group {
             if section != .stopped || count > 0 {
                 Section {
-                    if !folded.contains(section) {
-                        if !questions.isEmpty {
-                            BotQuestions(panel: panel, events: questions)
-                        }
+                    if expanded {
+                        BotQuestions(panel: panel, events: questions)
                         ForEach(rows) { row in
                             BotThreadButton(panel: panel, row: row, onOpen: onOpenThread)
                         }
-                        if count == 0 {
-                            BotPanelNote(text: emptyText(section))
-                        }
+                        if count == 0 { BotPanelNote(text: emptyText) }
                     }
                 } header: {
-                    Button {
-                        if folded.remove(section) == nil { folded.insert(section) }
-                    } label: {
-                        HStack {
-                            BotPanelCountHeader(title: section.title, count: count)
-                            Spacer()
-                            Image(systemName: folded.contains(section) ? "chevron.forward" : "chevron.down")
-                                .font(.footnote.weight(.medium))
-                        }
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("\(section.title), \(count)")
-                    .accessibilityValue(folded.contains(section) ? "Collapsed" : "Expanded")
+                    header
                 }
                 .listRowBackground(JazTheme.surface)
             }
         }
-        .onChange(of: page.threads) { previous, current in
-            // Reveal new history without reopening a group on every poll.
-            for section in [BotThreadRow.Section.resolved, .stopped] {
-                guard let first = current.first(where: { $0.section == section }) else { continue }
-                let old = previous.first { $0.section == section }
-                guard old?.id != first.id else { continue }
-                if let old, !current.contains(where: { $0.id == old.id && $0.section == section }) { continue }
-                folded.remove(section)
-            }
+        .onChange(of: rows.first?.id) { previous, current in
+            // A new result appeared above the existing history. Removing
+            // the first row or paging older results keeps the user's choice.
+            guard history, current != nil else { return }
+            if let previous, !rows.contains(where: { $0.id == previous }) { return }
+            disclosure = true
         }
     }
 
-    private func emptyText(_ section: BotThreadRow.Section) -> String {
+    private var header: some View {
+        Button {
+            disclosure = !expanded
+        } label: {
+            HStack(spacing: 6) {
+                Text(section.title)
+                Text(count, format: .number)
+                    .monospacedDigit()
+                    .fontWeight(.regular)
+                    .opacity(0.7)
+                Spacer()
+                Image(systemName: expanded ? "chevron.down" : "chevron.forward")
+                    .font(.footnote.weight(.medium))
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(section.title), \(count)")
+        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+    }
+
+    private var emptyText: String {
         switch section {
         case .waiting: "Nothing waiting on you."
         case .working: "Nothing running right now."

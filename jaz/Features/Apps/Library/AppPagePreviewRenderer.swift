@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import WebKit
 
@@ -6,9 +7,21 @@ import WebKit
 /// when opened, except that nothing answers its `window.jaz`.
 @MainActor
 final class AppPagePreviewRenderer: NSObject, WKNavigationDelegate {
-    struct Key: Hashable {
-        var source: AppContentSource
-        var colorScheme: ColorScheme
+    struct Page: Equatable {
+        let html: String
+        let colorScheme: ColorScheme
+    }
+
+    /// The renderer is shared across workspaces. Backend ids and revisions
+    /// can repeat, and inline widgets have no published app id at all.
+    private struct Key: Hashable {
+        let content: SHA256.Digest
+        let colorScheme: ColorScheme
+
+        init(_ page: Page) {
+            content = SHA256.hash(data: Data(page.html.utf8))
+            colorScheme = page.colorScheme
+        }
     }
 
     static let shared = AppPagePreviewRenderer()
@@ -39,21 +52,23 @@ final class AppPagePreviewRenderer: NSObject, WKNavigationDelegate {
         return view
     }()
 
-    func cached(_ key: Key) -> UIImage? {
-        previews[key]
+    func cached(_ page: Page) -> UIImage? {
+        previews[Key(page)]
     }
 
-    func preview(of html: String, key: Key) async -> UIImage? {
+    func preview(_ page: Page) async -> UIImage? {
+        let key = Key(page)
         if let preview = previews[key] {
             return preview
         }
         let previous = queue
         let job = Task { () -> UIImage? in
             await previous?.value
+            guard !Task.isCancelled else { return nil }
             if let preview = self.previews[key] {
                 return preview
             }
-            let preview = await self.draw(html, colorScheme: key.colorScheme)
+            let preview = await self.draw(page.html, colorScheme: page.colorScheme)
             if let preview {
                 if self.previews.count >= Self.keptPreviews {
                     self.previews.removeAll()
@@ -63,7 +78,11 @@ final class AppPagePreviewRenderer: NSObject, WKNavigationDelegate {
             return preview
         }
         queue = Task { _ = await job.value }
-        return await job.value
+        return await withTaskCancellationHandler {
+            await job.value
+        } onCancel: {
+            job.cancel()
+        }
     }
 
     private func draw(_ html: String, colorScheme: ColorScheme) async -> UIImage? {

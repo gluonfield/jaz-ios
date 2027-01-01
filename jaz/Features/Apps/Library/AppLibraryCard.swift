@@ -67,30 +67,39 @@ struct AppLibraryCard: View {
     }
 }
 
-/// The top of a card: a sheet of the app's content rising from a tinted
-/// field. A document shows its opening lines and a page a picture of itself;
-/// neither can be touched, and a page's `window.jaz` is never answered.
+/// Loads a published entry through the workspace's authenticated library.
 struct AppPreview: View {
     let kind: AppKind
     let source: AppContentSource?
-    var widget: ArtifactEvent?
-
     @Environment(AppLibraryStore.self) private var library
+
+    private var content: AppContent? {
+        guard let source, case let .loaded(content) = library.contents[source] else { return nil }
+        return content
+    }
+
+    var body: some View {
+        AppThumbnail(kind: kind, content: content)
+            .task(id: source) {
+                if let source { await library.loadContent(source) }
+            }
+    }
+}
+
+/// A document shows its opening lines and a page a picture of itself.
+/// Neither can be touched, and a page's window.jaz is never answered.
+struct AppThumbnail: View {
+    let kind: AppKind
+    let content: AppContent?
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var page: UIImage?
 
     private static let sheet = UnevenRoundedRectangle(topLeadingRadius: 9, topTrailingRadius: 9, style: .continuous)
 
-    private var content: AppContent? {
-        if let widget { return .html(widget.widgetCode) }
-        guard let source, case let .loaded(content) = library.contents[source] else { return nil }
-        return content
-    }
-
-    private var pageKey: AppPagePreviewRenderer.Key? {
-        guard let source, case .html = content else { return nil }
-        return .init(source: source, colorScheme: colorScheme)
+    private var pageToDraw: AppPagePreviewRenderer.Page? {
+        guard case let .html(html) = content else { return nil }
+        return .init(html: html, colorScheme: colorScheme)
     }
 
     var body: some View {
@@ -114,23 +123,12 @@ struct AppPreview: View {
             .clipped()
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-            .task(id: source) {
-                guard widget == nil, let source else { return }
-                await library.loadContent(source)
-            }
-            .task(id: pageKey) {
-                guard let pageKey, case let .html(code) = content else {
-                    page = nil
-                    return
-                }
-                page = AppPagePreviewRenderer.shared.cached(pageKey)
-                if page == nil {
-                    let drawn = await AppPagePreviewRenderer.shared.preview(of: code, key: pageKey)
-                    guard !Task.isCancelled else { return }
-                    withAnimation(.easeOut(duration: 0.25)) {
-                        page = drawn
-                    }
-                }
+            .task(id: pageToDraw) {
+                page = nil
+                guard let pageToDraw else { return }
+                let drawn = await AppPagePreviewRenderer.shared.preview(pageToDraw)
+                guard !Task.isCancelled else { return }
+                page = drawn
             }
     }
 

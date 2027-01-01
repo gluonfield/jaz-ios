@@ -120,25 +120,26 @@ struct BotDetailsView: View {
 
     @ViewBuilder
     private func details(_ bot: Bot) -> some View {
+        let load = panel.loads[tab]
         switch tab {
         case .tasks:
             if let page = panel.threads {
                 BotTaskSections(panel: panel, page: page, onOpenThread: openThread)
-                if page.more == true && panel.errors[tab]?.older != true { olderButton("Load older threads") }
-            } else if panel.errors[tab] == nil {
+                if page.more == true { olderButton("Load older threads") }
+            } else if load?.error == nil {
                 loading
             }
         case .artifacts:
-            if let page = panel.artifacts {
-                BotArtifactsView(botID: botID, items: page.items)
-                if page.next != nil && panel.errors[tab]?.older != true { olderButton("Load older artifacts") }
-            } else if panel.errors[tab] == nil {
+            if let feed = panel.artifacts {
+                BotArtifactsView(botID: botID, items: feed.items)
+                if feed.next != nil { olderButton("Load older artifacts") }
+            } else if load?.error == nil {
                 loading
             }
         case .routines:
             if let routines = panel.routines {
                 BotRoutinesSection(bot: bot, routines: routines)
-            } else if panel.errors[tab] == nil {
+            } else if load?.error == nil {
                 loading
             }
         case .identity:
@@ -146,11 +147,11 @@ struct BotDetailsView: View {
             agentSection(bot)
             if canWrite && !bot.isMain { deleteSection(bot) }
         }
-        if let error = panel.errors[tab] {
+        if let load, let error = load.error {
             ErrorNotice(
-                message: error.message,
+                message: error,
                 action: ErrorNoticeAction(label: "Try again", icon: .rotateCw) {
-                    Task { [tab] in await panel.load(tab, older: error.older) }
+                    Task { [tab] in await panel.load(tab, older: load.older) }
                 }
             )
             .listRowBackground(Color.clear)
@@ -163,15 +164,18 @@ struct BotDetailsView: View {
             .listRowBackground(Color.clear)
     }
 
+    @ViewBuilder
     private func olderButton(_ title: String) -> some View {
-        Button(title) {
-            Task { [tab] in await panel.load(tab, older: true) }
+        if panel.loads[tab]?.error == nil {
+            Button(title) {
+                Task { [tab] in await panel.load(tab, older: true) }
+            }
+            .disabled(panel.loads[tab]?.loadingOlder == true)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .listRowBackground(Color.clear)
         }
-        .disabled(panel.loadingOlder.contains(tab))
-        .font(.subheadline)
-        .foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity, minHeight: 44)
-        .listRowBackground(Color.clear)
     }
 
     private func form(_ bot: Bot) -> some View {
@@ -490,23 +494,6 @@ struct BotPanelNote: View {
             .font(JazFont.ui(14))
             .foregroundStyle(JazTheme.ink3)
             .listRowBackground(JazTheme.surface)
-    }
-}
-
-/// A section's name with how many it holds beside it, quieter.
-struct BotPanelCountHeader: View {
-    let title: String
-    let count: Int
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Text(title)
-            Text(count, format: .number)
-                .monospacedDigit()
-                .fontWeight(.regular)
-                .opacity(0.7)
-        }
-        .accessibilityElement(children: .combine)
     }
 }
 

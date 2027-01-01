@@ -20,7 +20,7 @@ final class AppLibraryTests: XCTestCase {
     private var storage: [String: String] = [:]
     private var requests: [String] = []
 
-    private let tracker = """
+    private var tracker = """
     <!doctype html><html><head><title>Habit tracker</title></head><body>
     <main><h1>Habit tracker</h1><p id="count">Loading</p><button id="add">Add</button></main>
     <script>
@@ -250,7 +250,7 @@ final class AppLibraryTests: XCTestCase {
         let shown = try XCTUnwrap(window)
         XCTAssertFalse(shown.trailingBarSymbols.contains("plus"), "Artifacts has nothing to create")
 
-        let page = AppPagePreviewRenderer.Key(source: .init(id: "app_tracker", contentKey: .legacyRevision(3)), colorScheme: .dark)
+        let page = AppPagePreviewRenderer.Page(html: tracker, colorScheme: .dark)
         let previewed = await settle {
             AppPagePreviewRenderer.shared.cached(page) != nil
                 && self.library.contents[.init(id: "app_brief", contentKey: .legacyRevision(1))] == .loaded(.markdown(self.brief))
@@ -268,6 +268,28 @@ final class AppLibraryTests: XCTestCase {
         XCTAssertTrue(shown.trailingBarSymbols.contains("plus"), "A board is created from Boards")
         XCTAssertFalse(requests.contains { $0.hasPrefix("POST /v1/apps/brd_ops/ticket") }, "A board has no entry file to preview")
         try await picture("apps-boards")
+    }
+
+    func testPreviewDoesNotFollowAnAppIDAndRevisionAcrossServers() async throws {
+        let source = AppContentSource(id: "app_tracker", contentKey: .legacyRevision(3))
+        func drawTracker() async {
+            show(AppPreview(kind: .artifact, source: source))
+            let page = AppPagePreviewRenderer.Page(html: tracker, colorScheme: .dark)
+            let drawn = await settle {
+                self.library.contents[source] == .loaded(.html(self.tracker))
+                    && AppPagePreviewRenderer.shared.cached(page) != nil
+            }
+            XCTAssertTrue(drawn)
+            close()
+        }
+
+        await drawTracker()
+        connection.signOut()
+        library.reset()
+        let error = await connection.connect(rawURL: "https://\(UUID().uuidString).apps.invalid/#/connect?key=test-root")
+        XCTAssertNil(error)
+        tracker = "<h1>Another workspace</h1>"
+        await drawTracker()
     }
 
     func testALibraryWithoutBoardsOffersTheFirstOneUnderBoardsAlone() async throws {
