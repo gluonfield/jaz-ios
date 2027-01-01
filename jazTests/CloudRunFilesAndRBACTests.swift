@@ -152,11 +152,11 @@ final class CloudRunFilesAndRBACTests: XCTestCase {
         XCTAssertEqual(uploaded.uri, "/v1/runs/run_custom_42/files/notes.txt")
         XCTAssertEqual(uploaded.size, payloadBytes.count)
 
-        let downloaded = try await repo.attachmentData(sessionID: "thr_up", attachmentID: "in_123")
+        let downloaded = try await repo.attachmentData(sessionID: "thr_up", attachmentID: uploaded.id, uri: uploaded.uri)
         XCTAssertEqual(downloaded, payloadBytes)
         XCTAssertTrue(previewPaths.first?.contains("ticket=tkt_upload") == true)
         do {
-            _ = try await repo.attachmentData(sessionID: "thr_up", attachmentID: "notes.txt")
+            _ = try await repo.attachmentData(sessionID: "thr_up", attachmentID: "notes.txt", uri: nil)
             XCTFail("A file path must not identify an upload")
         } catch APIError.http(404, _) {}
         XCTAssertEqual(previewPaths.count, 1)
@@ -224,7 +224,9 @@ final class CloudRunFilesAndRBACTests: XCTestCase {
             client: client,
             initialTicket: AuthResourceTicket(token: "fresh", expiresAt: "2099-01-01T00:00:00Z")
         )
-        let result = try await repo.authenticatedData(for: url)
+        let relativePath = try XCTUnwrap(BackendImagePath.relativePath(for: url, baseURL: baseURL))
+        let imagePath = try XCTUnwrap(BackendImagePath(relativePath))
+        let result = try await repo.imageData(for: imagePath)
         XCTAssertEqual(result, payload)
         XCTAssertEqual(headers, ["Bearer expired", "Bearer renewed"])
     }

@@ -18,7 +18,7 @@ extension SessionRepository {
             URLQueryItem(name: "before_seq", value: String(cursor.oldestSeq)),
             URLQueryItem(name: "history_revision", value: String(cursor.historyRevision)),
         ]))
-        rememberThreadFiles(page.session, messages: page.messages ?? [])
+        rememberRunID(page.session)
         page.events = SessionEventLogic.hydrateEventLabels(page)
         return page
     }
@@ -34,7 +34,7 @@ extension SessionRepository {
         guard case let .modified(raw, etag) = result else { return result }
         var page = raw
         page.etag = etag
-        rememberThreadFiles(page.session, messages: page.messages ?? [])
+        rememberRunID(page.session)
         page.events = SessionEventLogic.hydrateEventLabels(page)
         page.session = try await withThreadQueue(page.session, embedded: page.queueSnapshot)
         return .modified(page, etag: etag)

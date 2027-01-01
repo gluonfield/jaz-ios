@@ -6,8 +6,6 @@ enum CloudRunFilePath {
     nonisolated static let maxUploadSizeBytes = 100 * 1024 * 1024
     static let filePreviewReadLimit = 1024 * 1024
 
-    private static let segmentAllowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
-
     static func normalizeUploadRelpath(_ rawName: String) throws -> String {
         let candidate = rawName.trimmed.isEmpty ? "attachment" : rawName
         return try normalizeRelpath(candidate)
@@ -59,16 +57,6 @@ enum CloudRunFilePath {
             throw APIError.http(status: 400, message: "File path is required.")
         }
         return parts.joined(separator: "/")
-    }
-
-    static func runFilePath(runID: String, relpath: String) throws -> String {
-        let normalized = try normalizeRelpath(relpath, runID: runID)
-        let encodedRun = runID.addingPercentEncoding(withAllowedCharacters: segmentAllowed) ?? runID
-        let encodedPath = normalized
-            .split(separator: "/")
-            .map { String($0).addingPercentEncoding(withAllowedCharacters: segmentAllowed) ?? String($0) }
-            .joined(separator: "/")
-        return "/v1/runs/\(encodedRun)/files/\(encodedPath)"
     }
 
     static func sha256Hex(_ data: Data) -> String {
@@ -132,7 +120,10 @@ enum CloudRunFilePath {
         let runID = (rawRunID.removingPercentEncoding ?? rawRunID).trimmed
         let relpath = rawRelpath.removingPercentEncoding ?? rawRelpath
         guard !runID.isEmpty, !relpath.isEmpty, runID != ".", runID != "..",
-              !runID.contains("/"), !runID.contains("\\") else { return nil }
+              !runID.contains("/"), !runID.contains("\\"), !runID.contains("\0"),
+              !relpath.contains("\0"), !relpath.contains("\\"),
+              !relpath.split(separator: "/").contains(where: { $0 == "." || $0 == ".." })
+        else { return nil }
         return (runID, relpath)
     }
 }
@@ -212,13 +203,12 @@ extension CloudSessionRepository {
             )
         )
         let committedRelpath = try CloudRunFilePath.normalizeRelpath(committed.relpath, runID: runID)
-        recordAttachmentRelpath(committedRelpath, for: sessionID, attachmentID: committed.inputID)
         return Attachment(
             id: committed.inputID,
             name: attachment.name,
             mimeType: committed.contentType,
             size: committed.sizeBytes,
-            uri: try CloudRunFilePath.runFilePath(runID: runID, relpath: committedRelpath),
+            uri: Self.runFilePath(runID: runID, relpath: committedRelpath),
             serverPath: "/workspace/\(committedRelpath)"
         )
     }
@@ -228,45 +218,47 @@ extension CloudSessionRepository {
         return CloudRunFilePath.decodeFilePreview(data: data, relpath: cleanRelpath)
     }
 
-    func attachmentData(sessionID: String, attachmentID: String, uri: String? = nil) async throws -> Data {
-        // Room events and cached messages may render before a history request
-        // has populated the repository. Their run-file URI is self-contained.
-        if let uri, let url = URLComponents(string: uri),
+    // A Cloud upload carries its run-file URI even in a cold room event.
+    // Only a workspace path needs the thread-to-run lookup.
+    func attachmentData(sessionID: String, attachmentID: String, uri: String?) async throws -> Data {
+        guard let uri = uri?.trimmed.nilIfEmpty else {
+            throw APIError.http(status: 404, message: "Attachment not found.")
+        }
+        if let url = URLComponents(string: uri),
            let file = CloudRunFilePath.extractRunFileComponents(from: url.percentEncodedPath) {
             return try await fetchRunFile(runID: file.runID, relpath: file.relpath, inputID: attachmentID)
         }
-        guard let path = attachmentRelpath(for: sessionID, attachmentID: attachmentID) ?? uri?.trimmed.nilIfEmpty else {
-            throw APIError.http(status: 404, message: "Attachment not found.")
-        }
-        let runID = await resolveRunID(for: sessionID)
-        return try await fetchRunFile(runID: runID, relpath: path, inputID: attachmentID)
+        return try await fetchCloudRunFileData(sessionID: sessionID, path: uri, inputID: attachmentID).data
     }
 
     func sessionFileData(sessionID: String, path: String) async throws -> Data {
         try await fetchCloudRunFileData(sessionID: sessionID, path: path).data
     }
 
-    func authenticatedData(for url: URL) async throws -> Data {
-        guard let relativePath = APIClient.sameOriginPath(for: url, baseURL: client.baseURL) else {
-            throw APIError.invalidURL(url.absoluteString)
-        }
-        if let address = URLComponents(string: relativePath),
+    func imageData(for path: BackendImagePath) async throws -> Data {
+        if let address = URLComponents(string: path.value),
            let file = CloudRunFilePath.extractRunFileComponents(from: address.percentEncodedPath) {
             let inputID = address.queryItems?.first { $0.name == "input_id" }?.value
             return try await fetchRunFile(runID: file.runID, relpath: file.relpath, inputID: inputID)
         }
-        return try await fetchAuthenticatedBytes(path: relativePath)
+        return try await fetchAuthenticatedBytes(path: path.value)
     }
 
-    private func fetchCloudRunFileData(sessionID: String, path: String) async throws -> (data: Data, relpath: String) {
+    private func fetchCloudRunFileData(
+        sessionID: String, path: String, inputID: String? = nil
+    ) async throws -> (data: Data, relpath: String) {
         let runID = await resolveRunID(for: sessionID)
         let cleanRelpath = try CloudRunFilePath.normalizeRelpath(path, runID: runID)
-        let data = try await fetchRunFile(runID: runID, relpath: cleanRelpath)
+        let data = try await fetchRunFile(runID: runID, relpath: cleanRelpath, inputID: inputID)
         return (data, cleanRelpath)
     }
 
+    private static func runFilePath(runID: String, relpath: String) -> String {
+        pathComponentPath(["v1", "runs", runID, "files"] + relpath.split(separator: "/").map(String.init))
+    }
+
     private func fetchRunFile(runID: String, relpath: String, inputID: String? = nil) async throws -> Data {
-        let basePath = try CloudRunFilePath.runFilePath(runID: runID, relpath: relpath)
+        let basePath = Self.runFilePath(runID: runID, relpath: relpath)
         func download(ticket: String?) async throws -> Data {
             // The upload ID selects the immutable attachment even after a
             // different file has replaced it at the same workspace path.

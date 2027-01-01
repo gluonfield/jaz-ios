@@ -30,14 +30,14 @@ extension SessionRepository {
             guard body.initialMessage == nil || created.openingTurnID?.isEmpty == false else {
                 throw APIError.invalidResponse
             }
-            self.rememberThreadFiles(created, messages: [])
+            self.rememberRunID(created)
             return created
         }
     }
 
     func sessionRecord(id: String) async throws -> JazSession {
         let thread: JazSession = try await client.get(Self.threadPath(id))
-        rememberThreadFiles(thread, messages: [])
+        rememberRunID(thread)
         return thread
     }
 

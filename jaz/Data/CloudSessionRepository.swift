@@ -22,7 +22,6 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         var resourceTicket: AuthResourceTicket?
         var modelCatalog = CloudModelCatalogIndex()
         var runIDByThread: [String: String] = [:]
-        var attachmentRelpathByID: [String: String] = [:]
         var runIDTasks: [String: InFlightTask<String>] = [:]
         var ticketRefresh: InFlightTask<String?>?
     }
@@ -326,35 +325,9 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         }
     }
 
-    func recordAttachmentRelpath(_ relpath: String, for sessionID: String, attachmentID: String) {
-        let key = Self.attachmentKey(sessionID: sessionID, attachmentID: attachmentID)
-        state.withLock { $0.attachmentRelpathByID[key] = relpath }
-    }
-
-    func attachmentRelpath(for sessionID: String, attachmentID: String) -> String? {
-        let key = Self.attachmentKey(sessionID: sessionID, attachmentID: attachmentID)
-        return state.withLock { $0.attachmentRelpathByID[key] }
-    }
-
-    private static func attachmentKey(sessionID: String, attachmentID: String) -> String {
-        "\(sessionID)|\(attachmentID)"
-    }
-
-    func rememberThreadFiles(_ thread: JazSession, messages: [ChatMessage]) {
-        let threadID = thread.id
+    func rememberRunID(_ thread: JazSession) {
         state.withLock { state in
-            let effectiveRunID = thread.runID ?? state.runIDByThread[threadID] ?? threadID
-            state.runIDByThread[threadID] = effectiveRunID
-            for message in messages {
-                for block in message.blocks where block.type == "attachment" {
-                    guard let attachmentID = block.id?.trimmed.nilIfEmpty else { continue }
-                    let candidate = block.uri?.trimmed.nilIfEmpty ?? block.serverPath?.trimmed.nilIfEmpty
-                    guard let candidate,
-                          let relpath = try? CloudRunFilePath.normalizeRelpath(candidate, runID: effectiveRunID)
-                    else { continue }
-                    state.attachmentRelpathByID[Self.attachmentKey(sessionID: threadID, attachmentID: attachmentID)] = relpath
-                }
-            }
+            state.runIDByThread[thread.id] = thread.runID ?? state.runIDByThread[thread.id] ?? thread.id
         }
     }
 }

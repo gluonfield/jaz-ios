@@ -29,7 +29,7 @@ extension SessionRepository {
             let paging = cursor.map { [URLQueryItem(name: "cursor", value: $0)] } ?? []
             let page: ThreadList = try await client.get(Self.queryPath("/v1/threads", queryItems: query + paging))
             for thread in page.threads where thread.runID != nil {
-                rememberThreadFiles(thread, messages: [])
+                rememberRunID(thread)
             }
             threads.append(contentsOf: page.threads)
             cursor = page.nextCursor?.nilIfEmpty

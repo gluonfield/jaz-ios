@@ -16,7 +16,7 @@ protocol SessionRepository: AnyObject {
     var projectsAPI: ProjectsAPI { get }
     func listUnifiedProjects(archived: Bool) async throws -> ProjectListResult
     func resolveThreadRequest(_ request: CreateThread) throws -> CreateThread
-    func rememberThreadFiles(_ thread: JazSession, messages: [ChatMessage])
+    func rememberRunID(_ thread: JazSession)
     func uploadAttachment(
         sessionID: String, attachment: AttachmentUpload, progress: @escaping UploadProgress
     ) async throws -> Attachment
@@ -33,7 +33,7 @@ protocol SessionRepository: AnyObject {
     func sessionFile(sessionID: String, path: String) async throws -> SessionFileRead
     func attachmentData(sessionID: String, attachmentID: String, uri: String?) async throws -> Data
     func sessionFileData(sessionID: String, path: String) async throws -> Data
-    func authenticatedData(for url: URL) async throws -> Data
+    func imageData(for path: BackendImagePath) async throws -> Data
     func previewURL(for url: URL) async throws -> URL
     func workspaceFiles(path: String) async throws -> WorkspaceFileIndex
     func skills() async throws -> [SkillInfo]
@@ -72,7 +72,7 @@ extension SessionRepository {
     var swarmAPI: SwarmAPI? { nil }
     var supportsQueueMutations: Bool { capabilities?.queueMutations == true }
     func resolveThreadRequest(_ request: CreateThread) throws -> CreateThread { request }
-    func rememberThreadFiles(_ thread: JazSession, messages: [ChatMessage]) {}
+    func rememberRunID(_ thread: JazSession) {}
 
     static func isMissingRoute(_ error: APIError) -> Bool {
         guard case let .http(status, _) = error else { return false }
@@ -233,7 +233,7 @@ final class RemoteSessionRepository: SessionRepository {
         ))
     }
 
-    func attachmentData(sessionID: String, attachmentID: String, uri: String? = nil) async throws -> Data {
+    func attachmentData(sessionID: String, attachmentID: String, uri: String?) async throws -> Data {
         try await client.getData(Self.pathComponentPath(["v1", "sessions", sessionID, "attachments", attachmentID]))
     }
 
@@ -244,17 +244,8 @@ final class RemoteSessionRepository: SessionRepository {
         ))
     }
 
-    func authenticatedData(for url: URL) async throws -> Data {
-        guard let relativePath = APIClient.sameOriginPath(for: url, baseURL: client.baseURL) else {
-            throw APIError.invalidURL(url.absoluteString)
-        }
-        // A session file otherwise returns JSON metadata, even for image/*.
-        var path = relativePath
-        if url.path.wholeMatch(of: #/\/v1/sessions/[^/]+/file/#) != nil,
-           URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(where: { $0.name == "raw" }) != true {
-            path += url.query == nil ? "?raw=1" : "&raw=1"
-        }
-        return try await client.getData(path, accept: "image/*,*/*;q=0.8")
+    func imageData(for path: BackendImagePath) async throws -> Data {
+        try await client.getData(path.value, accept: "image/*,*/*;q=0.8")
     }
 
     func previewURL(for url: URL) async throws -> URL {

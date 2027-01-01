@@ -65,9 +65,6 @@ struct MarkdownImageBlock: View {
     private var storedSource: TranscriptImageSource? {
         let trimmed = trimmedSource
         let lower = trimmed.lowercased()
-        if lower.hasPrefix("data:image/svg+xml") {
-            return .webSVG(trimmed)
-        }
         if lower.hasPrefix("data:image/") {
             return .dataURI(trimmed)
         }

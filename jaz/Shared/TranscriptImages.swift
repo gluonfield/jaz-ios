@@ -12,12 +12,11 @@ extension EnvironmentValues {
 
 /// Where a transcript image comes from: bytes on the paired backend, an
 /// HTTP(S) web image (authenticated automatically when same-origin with the
-/// backend), an inline `data:` URI, or an SVG drawn via `WebImageRasterizer`.
+/// backend), or an inline `data:` URI.
 nonisolated enum TranscriptImageSource: Hashable, Sendable {
     case attachment(sessionID: String, attachmentID: String, uri: String? = nil)
     case sessionFile(sessionID: String, path: String)
     case webImage(URL, sessionID: String? = nil)
-    case webSVG(String)
     case dataURI(String)
 
     var key: String {
@@ -28,8 +27,6 @@ nonisolated enum TranscriptImageSource: Hashable, Sendable {
             "file:\(sessionID):\(path)"
         case let .webImage(url, _):
             "web:\(url.absoluteString)"
-        case let .webSVG(address):
-            "svg:\(address)"
         case let .dataURI(uri):
             "data:\(uri)"
         }
@@ -46,17 +43,6 @@ nonisolated enum TranscriptImageSource: Hashable, Sendable {
         return url
     }
 
-    var requiresRepository: Bool {
-        switch self {
-        case .attachment, .sessionFile:
-            true
-        case let .webImage(url, _):
-            url.scheme == nil
-        case .webSVG, .dataURI:
-            false
-        }
-    }
-
     var sessionFileSessionID: String? {
         switch self {
         case let .sessionFile(sessionID, _): sessionID
@@ -67,13 +53,13 @@ nonisolated enum TranscriptImageSource: Hashable, Sendable {
 
     /// True when loading this source depends on the paired backend's auth/repository
     /// (attachments, session files, or same-origin backend image URLs).
-    func requiresConnection(baseURL: String) -> Bool {
+    func requiresConnection(baseURL: String = "") -> Bool {
         switch self {
         case .attachment, .sessionFile:
             true
         case let .webImage(url, _):
-            url.scheme == nil || (!baseURL.isEmpty && APIClient.sameOriginPath(for: url, baseURL: baseURL) != nil)
-        case .webSVG, .dataURI:
+            url.scheme == nil || (!baseURL.isEmpty && BackendImagePath.relativePath(for: url, baseURL: baseURL) != nil)
+        case .dataURI:
             false
         }
     }
@@ -226,7 +212,7 @@ final class TranscriptImageStore {
         if let cached = cachedImage(for: source, tier: tier) {
             return cached
         }
-        if source.requiresRepository,
+        if source.requiresConnection(),
            repository == nil,
            bytes.object(forKey: source.key as NSString) == nil,
            !dataLoads.hasActiveLoad(for: source.key) {
@@ -272,13 +258,6 @@ final class TranscriptImageStore {
                 Self.decodeDataURI(uri)
             }.value
         }
-        if source.requiresRepository, repository == nil, !dataLoads.hasActiveLoad(for: source.key) {
-            return nil
-        }
-        if let sessionID = source.sessionFileSessionID {
-            fileKeys[sessionID, default: []].insert(source.key)
-        }
-
         let key = source.key
         let publicWebImage = self.publicWebImage
         return await dataLoads.run(key: key) {
@@ -288,21 +267,14 @@ final class TranscriptImageStore {
                 fetched = try? await repository?.attachmentData(sessionID: sessionID, attachmentID: attachmentID, uri: uri)
             case let .sessionFile(sessionID, path):
                 fetched = try? await repository?.sessionFileData(sessionID: sessionID, path: path)
-            case let .webImage(address, _):
-                let url: URL
-                if address.scheme == nil {
-                    guard let resolved = try? repository?.client.makeURL(address.absoluteString) else { return nil }
-                    url = resolved
-                } else {
-                    url = address
-                }
-                if let repository, let path = APIClient.sameOriginPath(for: url, baseURL: repository.baseURL) {
-                    guard Self.isBackendImagePath(path) else { return nil }
-                    fetched = try? await repository.authenticatedData(for: url)
+            case let .webImage(url, _):
+                if let repository, let path = BackendImagePath.relativePath(for: url, baseURL: repository.baseURL) {
+                    guard let imagePath = BackendImagePath(path) else { return nil }
+                    fetched = try? await repository.imageData(for: imagePath)
                 } else {
                     fetched = await publicWebImage.fetch(url)
                 }
-            case .webSVG, .dataURI:
+            case .dataURI:
                 fetched = nil
             }
             guard let fetched, !fetched.isEmpty else { return nil }
@@ -310,9 +282,6 @@ final class TranscriptImageStore {
         } onSuccess: { [weak self] fetched in
             guard let self else { return }
             self.bytes.setObject(fetched as NSData, forKey: key as NSString, cost: fetched.count)
-            if let sessionID = source.sessionFileSessionID {
-                self.fileKeys[sessionID, default: []].insert(key)
-            }
         }
     }
 
@@ -325,10 +294,6 @@ final class TranscriptImageStore {
     }
 
     private func draw(_ source: TranscriptImageSource, maxPixelSize: Int, repository: (any SessionRepository)?) async -> UIImage? {
-        if case let .webSVG(address) = source {
-            guard address.lowercased().hasPrefix("data:image/svg+xml") else { return nil }
-            return await Self.drawSVG(at: address, maxPixelSize: maxPixelSize)
-        }
         guard let data = await data(for: source, repository: repository), !data.isEmpty else {
             return nil
         }
@@ -354,17 +319,6 @@ final class TranscriptImageStore {
             let ratio = CGFloat(maxPixelSize) / max(natural.width, natural.height)
             return CGSize(width: (natural.width * ratio).rounded(), height: (natural.height * ratio).rounded())
         }
-    }
-
-    private static func isBackendImagePath(_ pathAndQuery: String) -> Bool {
-        guard let path = pathAndQuery.split(separator: "?", maxSplits: 1).first?.removingPercentEncoding,
-              !path.contains("\\"),
-              !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." })
-        else { return false }
-        return path == "/v1/org/icon"
-            || path.wholeMatch(of: #/\/v1/sessions/[^/]+/(file|attachments/[^/]+|assets/.+)/#) != nil
-            || path.wholeMatch(of: #/\/v1/runs/[^/]+/files/.+/#) != nil
-            || path.wholeMatch(of: #/\/v1/(spaces/[^/]+|bots/[^/]+/project)/files/content/#) != nil
     }
 
     nonisolated static func decodeDataURI(_ uri: String) -> Data? {

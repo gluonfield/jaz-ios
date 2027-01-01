@@ -848,8 +848,11 @@ final class CloudLocalParityTests: XCTestCase {
         XCTAssertEqual(sessions.first?.lastAttentionAt, "2026-11-28T08:29:00Z")
         XCTAssertEqual(sessions.first?.unread, true)
 
-        _ = try await repo.sessionMessages(id: "thr_v57")
-        let photoBytes = try await repo.attachmentData(sessionID: "thr_v57", attachmentID: "inp_42")
+        let page = try await repo.sessionMessages(id: "thr_v57")
+        let photo = try XCTUnwrap(page.messages?.first?.blocks.first { $0.type == "attachment" })
+        let photoID = try XCTUnwrap(photo.id)
+        XCTAssertEqual(photoID, "inp_42")
+        let photoBytes = try await repo.attachmentData(sessionID: page.session.id, attachmentID: photoID, uri: photo.uri)
         XCTAssertEqual(String(decoding: photoBytes, as: UTF8.self), "JPEG_BYTES", "Reloaded Cloud attachment blocks must resolve via attachmentData")
 
         _ = try await repo.submitTurn(

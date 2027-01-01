@@ -99,6 +99,28 @@ final class InlineImageLoadingTests: XCTestCase {
         XCTAssertEqual(requests.count, 1)
     }
 
+    func testRelativeFileRefreshPreservesEncodedPathAndReplacesMetadataFlag() async throws {
+        let projected = ProjectedImage(path: "v1/sessions/s1/file?raw=0&path=a%2Bb%23c%3F.png#preview")
+        let source = try XCTUnwrap(projected.transcriptImageSource(sessionID: "s1"))
+        let png = makePNG(color: .blue, size: CGSize(width: 40, height: 20))
+        var requests: [URLRequest] = []
+        StubBackendURLProtocol.handler = { request in
+            requests.append(request)
+            return (200, png)
+        }
+        for tier in [TranscriptImageTier.inline, .full] {
+            let image = await store.image(for: source, tier: tier, repository: connection.repository)
+            XCTAssertNotNil(image)
+        }
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(requests.first?.url?.absoluteString, connection.baseURL + "/v1/sessions/s1/file?path=a%2Bb%23c%3F.png&raw=1")
+        store.forgetSessionFiles(sessionID: "s1")
+        XCTAssertNil(store.cachedImage(for: source, tier: .full))
+        let refreshed = await store.image(for: source, tier: .inline, repository: connection.repository)
+        XCTAssertNotNil(refreshed)
+        XCTAssertEqual(requests.count, 2)
+    }
+
     func testLoadingStateRendersNativeProgressIndicatorAndTransitionsToImage() async throws {
         let png = makePNG(color: .systemTeal, size: CGSize(width: 240, height: 160))
         var releaseGate: CheckedContinuation<Void, Never>?
@@ -619,7 +641,7 @@ final class InlineImageLoadingTests: XCTestCase {
         XCTAssertTrue(TranscriptImageSource.webImage(sameOrigin).requiresConnection(baseURL: connection.baseURL))
         XCTAssertFalse(TranscriptImageSource.webImage(thirdParty).requiresConnection(baseURL: connection.baseURL))
         XCTAssertFalse(TranscriptImageSource.dataURI("data:image/png;base64,AA==").requiresConnection(baseURL: connection.baseURL))
-        XCTAssertFalse(TranscriptImageSource.webSVG("data:image/svg+xml,<svg/>").requiresConnection(baseURL: connection.baseURL))
+        XCTAssertFalse(TranscriptImageSource.dataURI("data:image/svg+xml,<svg/>").requiresConnection(baseURL: connection.baseURL))
     }
 
     private func makePNG(color: UIColor, size: CGSize) -> Data {
