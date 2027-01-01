@@ -1,7 +1,3 @@
-// Artifact rendering: the inline artifact card plus its preview sheet,
-// inline web preview, source view and error banner. Extracted from the
-// former TranscriptComponents grab-bag.
-
 import SwiftUI
 
 private let artifactPreviewMinHeight: CGFloat = 80
@@ -97,13 +93,10 @@ struct ArtifactCard: View {
                     onOpenLink: { _ = openLink($0) },
                     onSendPrompt: onSendPrompt
                 )
-            }
-
-            HStack(spacing: 8) {
                 Button {
                     showPreview = true
                 } label: {
-                    Label(previewLabel, systemImage: previewIcon)
+                    Label("Expand", systemImage: "arrow.up.left.and.arrow.down.right")
                         .font(JazFont.ui(12, weight: .semibold))
                         .foregroundStyle(JazTheme.onPrimary)
                         .padding(.horizontal, 12)
@@ -111,17 +104,8 @@ struct ArtifactCard: View {
                         .background(Capsule().fill(JazTheme.primary))
                 }
                 .buttonStyle(PressableButtonStyle())
-                .disabled(pending)
-                .opacity(pending ? 0.55 : 1)
-
-                if !ArtifactDocumentBuilder.isRenderable(artifact) {
-                    Text(highlightedInlineText(
-                        "Source only",
-                        font: JazFont.mono(11),
-                        color: JazTheme.warning,
-                        findHighlight: findHighlight
-                    ))
-                }
+            } else {
+                ArtifactErrorBanner(message: "This artifact has no preview.")
             }
         }
         .frame(maxWidth: 680, alignment: .leading)
@@ -130,8 +114,6 @@ struct ArtifactCard: View {
         .sheet(isPresented: $showPreview) {
             ArtifactPreviewSheet(
                 artifact: artifact,
-                initialTab: shouldOpenSource ? .source : .preview,
-                canSave: !pending && !shouldOpenSource,
                 onOpenLink: openLink,
                 onSendPrompt: onSendPrompt,
                 findHighlight: findHighlight
@@ -168,162 +150,61 @@ struct ArtifactCard: View {
         return parts.isEmpty ? "interactive artifact" : parts.joined(separator: " · ")
     }
 
-    private var shouldOpenSource: Bool {
-        executionError?.trimmed.isEmpty == false || !ArtifactDocumentBuilder.isRenderable(artifact)
-    }
-
     private var sourceFindSnippet: String? {
         guard let query = findHighlight?.matcher.text, !query.isEmpty else { return nil }
         return findSnippet(in: artifact.widgetCode, query: query, context: 72)
-    }
-
-    private var previewLabel: String {
-        shouldOpenSource ? "Source" : "Expand"
-    }
-
-    private var previewIcon: String {
-        shouldOpenSource ? "doc.text" : "arrow.up.left.and.arrow.down.right"
-    }
-}
-
-private enum ArtifactPreviewTab: String, CaseIterable, Identifiable {
-    case preview
-    case source
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .preview: "Preview"
-        case .source: "Source"
-        }
     }
 }
 
 private struct ArtifactPreviewSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(ToastStore.self) private var toastStore
     @Environment(\.transcriptSessionID) private var sessionID
 
     var artifact: ArtifactEvent
-    /// An artifact that drew is one worth keeping as an app.
-    var canSave: Bool
     var onOpenLink: (String) -> Bool
     var onSendPrompt: (String) -> Void
     var findHighlight: TextFindHighlight?
 
-    @State private var tab: ArtifactPreviewTab
     @State private var error: String?
     @State private var openedApp: String?
-
-    init(
-        artifact: ArtifactEvent,
-        initialTab: ArtifactPreviewTab = .preview,
-        canSave: Bool = false,
-        onOpenLink: @escaping (String) -> Bool = { _ in false },
-        onSendPrompt: @escaping (String) -> Void = { _ in },
-        findHighlight: TextFindHighlight? = nil
-    ) {
-        self.artifact = artifact
-        self.canSave = canSave
-        self.onOpenLink = onOpenLink
-        self.onSendPrompt = onSendPrompt
-        self.findHighlight = findHighlight
-        self._tab = State(initialValue: initialTab)
-    }
-
-    private var renderable: Bool {
-        ArtifactDocumentBuilder.isRenderable(artifact)
-    }
-
-    private var sourceText: String {
-        artifact.widgetCode.trimmed.isEmpty ? "No artifact source." : artifact.widgetCode
-    }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Picker("Artifact view", selection: $tab) {
-                    ForEach(ArtifactPreviewTab.allCases) { tab in
-                        Text(tab.title).tag(tab)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-
-                Divider().overlay(JazTheme.border)
-
-                if let error, tab == .preview {
+                if let error {
                     ArtifactErrorBanner(message: error, findHighlight: findHighlight)
                         .padding(.horizontal, 16)
                         .padding(.top, 12)
                 }
 
-                Group {
-                    if tab == .preview, renderable {
-                        ArtifactPage(
-                            artifact: artifact,
-                            error: $error,
-                            onOpenLink: { href in
-                                if onOpenLink(href) {
-                                    dismiss()
-                                }
-                            },
-                            onSendPrompt: { text in
-                                onSendPrompt(text)
-                                dismiss()
-                            }
-                        )
-                    } else {
-                        ArtifactSourceView(source: artifact.widgetCode, findHighlight: findHighlight)
+                ArtifactPage(
+                    artifact: artifact,
+                    error: $error,
+                    onOpenLink: { href in
+                        if onOpenLink(href) { dismiss() }
+                    },
+                    onSendPrompt: { text in
+                        onSendPrompt(text)
+                        dismiss()
                     }
-                }
+                )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .background(JazTheme.bg)
             .navigationTitle(artifact.title.trimmed.isEmpty ? "Artifact" : artifact.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Menu {
-                        Button {
-                            UIPasteboard.general.string = sourceText
-                            toastStore.show("Copied widget source", style: .success)
-                        } label: {
-                            Label("Copy source", systemImage: "doc.on.doc")
-                        }
-
-                        ShareLink(item: sourceText) {
-                            Label("Share source", systemImage: "square.and.arrow.up")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.jazSystem(16, weight: .semibold))
-                            .foregroundStyle(JazTheme.ink2)
-                            .frame(width: 40, height: 40)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("Artifact actions")
-                }
-
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
                         .font(JazFont.ui(14, weight: .semibold))
                         .frame(minHeight: 40)
                 }
             }
-            .savesAsApp(canSave ? .artifact(artifact, sourceThreadID: sessionID) : nil)
+            .savesAsApp(.artifact(artifact, sourceThreadID: sessionID))
             // The chat beneath cannot show an app over this sheet, so it opens here.
             .environment(\.openPublishedApp, OpenPublishedAppAction(sessionID: sessionID ?? "") { openedApp = $0 })
             .navigationDestination(item: $openedApp) { appID in
                 PublishedAppView(appID: appID)
-            }
-            .onChange(of: renderable) { _, next in
-                if !next { tab = .source }
-            }
-            .onAppear {
-                if !renderable { tab = .source }
             }
         }
     }
@@ -405,30 +286,6 @@ private struct ArtifactPage: View {
 private func clampArtifactHeight(_ height: CGFloat, maxHeight: CGFloat) -> CGFloat {
     guard height.isFinite else { return artifactPreviewMinHeight }
     return min(maxHeight, max(artifactPreviewMinHeight, height.rounded(.up)))
-}
-
-private struct ArtifactSourceView: View {
-    var source: String
-    var findHighlight: TextFindHighlight?
-
-    var body: some View {
-        ScrollView([.horizontal, .vertical]) {
-            Text(renderedSource)
-                .textSelection(.enabled)
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .background(JazTheme.bg)
-    }
-
-    private var renderedSource: AttributedString {
-        let text = source.trimmed.isEmpty ? "No artifact source." : source
-        var attributed = AttributedString(text)
-        attributed.font = JazFont.mono(12)
-        attributed.foregroundColor = source.trimmed.isEmpty ? JazTheme.ink3 : JazTheme.ink2
-        TextFindHighlighter.apply(to: &attributed, highlight: findHighlight)
-        return attributed
-    }
 }
 
 private struct ArtifactErrorBanner: View {

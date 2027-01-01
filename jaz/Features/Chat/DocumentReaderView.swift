@@ -107,7 +107,7 @@ struct DocumentReaderView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    if kind == .markdown || markup != nil {
+                    if kind == .markdown || (kind == .svg && markup != nil) {
                         Button {
                             showsSource.toggle()
                         } label: {
@@ -126,7 +126,7 @@ struct DocumentReaderView: View {
         }
         .savesAsApp(kind.bundle(text: text, path: path, sessionID: sessionID))
         .task(id: reference) {
-            showsSource = reference.line != nil
+            showsSource = kind != .html && reference.line != nil
             guard !kind.readsOwnBytes else { return }
             await files.loadFile(sessionID: sessionID, path: reference.path, force: true)
         }

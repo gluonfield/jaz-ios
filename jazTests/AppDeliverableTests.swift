@@ -328,6 +328,11 @@ final class AppDeliverableTests: XCTestCase {
         await press("Expand")
         let ready = await settle { (self.window?.trailingBarSymbols ?? []).contains("plus.app") }
         XCTAssertTrue(ready, "\(window?.trailingBarSymbols ?? [])")
+        let sheet = try XCTUnwrap(window?.rootViewController?.presentedViewController?.view)
+        XCTAssertTrue(sheet.descendants(of: UISegmentedControl.self).isEmpty)
+        let web = try XCTUnwrap(sheet.descendants(of: WKWebView.self).first)
+        let drawn = await web.value(of: "document.querySelector('svg text')?.textContent", becomes: "Workouts each week")
+        XCTAssertTrue(drawn)
         try await pictures("artifact-sheet")
 
         await press("Save as artifact")
