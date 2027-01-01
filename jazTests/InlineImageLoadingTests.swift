@@ -300,6 +300,73 @@ final class InlineImageLoadingTests: XCTestCase {
         }
     }
 
+    func testColdCloudAttachmentTapUsesImmutableUploadWithoutHistoryLookup() async throws {
+        defer {
+            AccessibilityAutomation.restore()
+            TranscriptImageStore.shared.reset()
+        }
+        // turnUploadAttachments supplies these fields for both saved blocks and room events.
+        let row = try JSONDecoder().decode(MessageBlock.self, from: Data(#"""
+        {"type":"attachment","id":"input_17","name":"plot #2.png","mime_type":"image/png",
+         "uri":"/v1/runs/run_17/files/uploads/plot%20%232.png"}
+        """#.utf8))
+        let png = makePNG(color: .orange, size: CGSize(width: 320, height: 180))
+        let client = APIClient(baseURL: connection.baseURL, token: "cloud-token", session: transport)
+        connection.mode = .cloud
+        connection.repository = CloudSessionRepository(
+            client: client, initialTicket: AuthResourceTicket(token: "valid", expiresAt: "2099-01-01T00:00:00Z")
+        )
+        var requests: [URLRequest] = []
+        StubBackendURLProtocol.handler = { request in
+            requests.append(request)
+            let url = try XCTUnwrap(request.url)
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            XCTAssertEqual(url.path, "/v1/runs/run_17/files/uploads/plot #2.png")
+            XCTAssertEqual(items?.first { $0.name == "input_id" }?.value, "input_17")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer cloud-token")
+            return (200, png)
+        }
+        let item = MessageAttachmentItem(block: row)
+        let shown = try showInWindow(
+            UserMessageView(text: "", attachments: [item], sessionID: "room").environment(connection)
+        )
+        window = shown.window
+        let ready = await layoutSettles(shown.window) {
+            TranscriptImageStore.shared.cachedImage(for: item.imageSource(sessionID: "room"), tier: .thumbnail) != nil
+        }
+        XCTAssertTrue(ready)
+        let tapped = await shown.window.activate("Image, plot #2.png")
+        XCTAssertTrue(tapped)
+        let opened = await layoutSettles(shown.window) {
+            shown.window.descendants(of: ZoomingImageView.self).contains { $0.contentSize.width > 0 }
+        }
+        XCTAssertTrue(opened)
+        XCTAssertEqual(requests.count, 1)
+    }
+
+    func testViewerWaitsForConnectionWhenOpeningCachedTranscript() async throws {
+        let repository = try XCTUnwrap(connection.repository)
+        connection.repository = nil
+        connection.status = .checking
+        let item = TranscriptViewerImage(source: .sessionFile(sessionID: "s1", path: "plot.png"), name: "Plot")
+        let png = makePNG(color: .blue, size: CGSize(width: 320, height: 180))
+        StubBackendURLProtocol.handler = { _ in (200, png) }
+        let shown = try showInWindow(
+            TranscriptImageViewer(images: [item], selection: item.id, store: store).environment(connection)
+        )
+        window = shown.window
+        let waiting = await layoutSettles(shown.window, within: .seconds(1)) {
+            !shown.window.descendants(of: UIActivityIndicatorView.self).isEmpty
+        }
+        XCTAssertTrue(waiting)
+        connection.repository = repository
+        connection.status = .connected
+        let opened = await layoutSettles(shown.window) {
+            shown.window.descendants(of: ZoomingImageView.self).contains { $0.contentSize.width > 0 }
+        }
+        XCTAssertTrue(opened)
+    }
+
     func testCloudMultipleConcurrentImagesCoalesceRunIDAndResourceTicketRefreshes() async throws {
         let png = makePNG(color: .systemOrange, size: CGSize(width: 160, height: 100))
         let baseURL = "https://\(UUID().uuidString.lowercased()).cloudimg.invalid"

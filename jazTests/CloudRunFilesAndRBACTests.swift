@@ -122,6 +122,8 @@ final class CloudRunFilesAndRBACTests: XCTestCase {
                 }
                 """.utf8))
             case ("GET", "/v1/runs/run_custom_42/files/notes.txt"):
+                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+                XCTAssertEqual(query?.first { $0.name == "input_id" }?.value, "in_123")
                 previewPaths.append(url.absoluteString)
                 return (200, ["Content-Type": "text/plain"], payloadBytes)
             default:
@@ -191,6 +193,41 @@ final class CloudRunFilesAndRBACTests: XCTestCase {
     }
 
     // MARK: - 0-Pod File Previews & Redirect Security
+
+    func testRunImageRetainsInputIDAndRenewsBearerBeforeSignedDownload() async throws {
+        let baseURL = freshTarget()
+        let storageURL = "https://storage.example.invalid/photo?X-Goog-Signature=a%2Fb%2Bc&other=a+b"
+        let path = "/v1/runs/run_a/files/photo%20one.jpg?input_id=in%2B1&ticket=old"
+        let url = try XCTUnwrap(URL(string: baseURL + path))
+        var headers: [String?] = []
+        let payload = Data([0xff, 0xd8, 0xff])
+        CloudRunFilesURLProtocol.rawHandler = { request in
+            let target = try XCTUnwrap(request.url)
+            let auth = request.value(forHTTPHeaderField: "Authorization")
+            if target.absoluteString == storageURL {
+                XCTAssertNil(auth)
+                XCTAssertFalse(request.httpShouldHandleCookies)
+                return (200, ["Content-Type": "image/jpeg"], payload)
+            }
+            XCTAssertEqual(target.path, "/v1/runs/run_a/files/photo one.jpg")
+            let items = URLComponents(url: target, resolvingAgainstBaseURL: false)?.queryItems
+            XCTAssertEqual(items?.first { $0.name == "input_id" }?.value, "in+1")
+            XCTAssertEqual(items?.first { $0.name == "ticket" }?.value, "fresh")
+            headers.append(auth)
+            guard auth == "Bearer renewed" else { return (401, [:], Data()) }
+            return (302, ["Location": storageURL], Data())
+        }
+        let client = APIClient(baseURL: baseURL, token: "expired", session: session, sessionRefresher: { _ in
+            .refreshed("renewed")
+        })
+        let repo = CloudSessionRepository(
+            client: client,
+            initialTicket: AuthResourceTicket(token: "fresh", expiresAt: "2099-01-01T00:00:00Z")
+        )
+        let result = try await repo.authenticatedData(for: url)
+        XCTAssertEqual(result, payload)
+        XCTAssertEqual(headers, ["Bearer expired", "Bearer renewed"])
+    }
 
     func testCloudRunFilePreviewFollows302WithoutCredentialsRefreshesTicketAndRejectsTeleportRedirect() async throws {
         let baseURL = freshTarget()

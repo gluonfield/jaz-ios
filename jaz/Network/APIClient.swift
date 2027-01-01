@@ -307,6 +307,18 @@ final class APIClient {
         }
     }
 
+    /// Return a resource redirect to the caller so it can follow the signed
+    /// URL separately. Only the backend request may refresh Jaz credentials.
+    func getResource(_ path: String) async throws -> (Data, HTTPURLResponse) {
+        try await withUnauthorizedRetry(path: path) {
+            let request = try makeRequest(path: path, method: "GET", accept: "*/*")
+            let (data, response) = try await session.data(for: request, delegate: BackendRedirectDelegate.shared)
+            guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+            if http.statusCode == 401 { try validate(http, body: data) }
+            return (data, http)
+        }
+    }
+
     struct RawHTTPResponse: Sendable {
         let statusCode: Int
         let contentType: String?

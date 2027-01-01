@@ -14,7 +14,7 @@ extension EnvironmentValues {
 /// HTTP(S) web image (authenticated automatically when same-origin with the
 /// backend), an inline `data:` URI, or an SVG drawn via `WebImageRasterizer`.
 nonisolated enum TranscriptImageSource: Hashable, Sendable {
-    case attachment(sessionID: String, attachmentID: String)
+    case attachment(sessionID: String, attachmentID: String, uri: String? = nil)
     case sessionFile(sessionID: String, path: String)
     case webImage(URL, sessionID: String? = nil)
     case webSVG(String)
@@ -22,7 +22,7 @@ nonisolated enum TranscriptImageSource: Hashable, Sendable {
 
     var key: String {
         switch self {
-        case let .attachment(sessionID, attachmentID):
+        case let .attachment(sessionID, attachmentID, _):
             "attachment:\(sessionID):\(attachmentID)"
         case let .sessionFile(sessionID, path):
             "file:\(sessionID):\(path)"
@@ -284,8 +284,8 @@ final class TranscriptImageStore {
         return await dataLoads.run(key: key) {
             let fetched: Data?
             switch source {
-            case let .attachment(sessionID, attachmentID):
-                fetched = try? await repository?.attachmentData(sessionID: sessionID, attachmentID: attachmentID)
+            case let .attachment(sessionID, attachmentID, uri):
+                fetched = try? await repository?.attachmentData(sessionID: sessionID, attachmentID: attachmentID, uri: uri)
             case let .sessionFile(sessionID, path):
                 fetched = try? await repository?.sessionFileData(sessionID: sessionID, path: path)
             case let .webImage(address, _):

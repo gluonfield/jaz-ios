@@ -18,27 +18,20 @@ enum CloudRunFilePath {
             throw APIError.http(status: 400, message: "Invalid file path.")
         }
         var value = rawPath.trimmed
-        if value.lowercased().hasPrefix("file://") {
-            value = String(value.dropFirst("file://".count))
-            if let decoded = value.removingPercentEncoding {
-                value = decoded
+        // A '?' or '#' in a filesystem path belongs to the filename. Only
+        // URL destinations have a query or fragment, and decode them once.
+        if let url = URLComponents(string: value) {
+            let scheme = url.scheme?.lowercased()
+            if scheme == "file" {
+                value = url.path
+            } else if scheme == "http" || scheme == "https" || value.hasPrefix("/v1/runs/") {
+                guard let file = extractRunFileComponents(from: url.percentEncodedPath), file.runID == runID else {
+                    throw APIError.http(status: 400, message: "Invalid file path.")
+                }
+                value = file.relpath
             }
-        }
-        if let components = URLComponents(string: value),
-           let scheme = components.scheme?.lowercased(),
-           scheme == "http" || scheme == "https" {
-            guard let extracted = extractRunFileRelpath(from: components.path, runID: runID) else {
-                throw APIError.http(status: 400, message: "Invalid file path.")
-            }
-            value = extracted
-        }
-        if let cut = value.firstIndex(where: { $0 == "?" || $0 == "#" }) {
-            value = String(value[..<cut])
         }
         value = value.replacingOccurrences(of: "\\", with: "/")
-        if let extracted = extractRunFileRelpath(from: value, runID: runID) {
-            value = extracted
-        }
         guard !value.contains("\0") else {
             throw APIError.http(status: 400, message: "Invalid file path.")
         }
@@ -138,20 +131,9 @@ enum CloudRunFilePath {
         let rawRelpath = String(remainder[marker.upperBound...])
         let runID = (rawRunID.removingPercentEncoding ?? rawRunID).trimmed
         let relpath = rawRelpath.removingPercentEncoding ?? rawRelpath
-        guard !runID.isEmpty, !relpath.isEmpty else { return nil }
+        guard !runID.isEmpty, !relpath.isEmpty, runID != ".", runID != "..",
+              !runID.contains("/"), !runID.contains("\\") else { return nil }
         return (runID, relpath)
-    }
-
-    private static func extractRunFileRelpath(from path: String, runID: String?) -> String? {
-        guard let runID, !runID.isEmpty else { return nil }
-        let escapedRunID = runID.addingPercentEncoding(withAllowedCharacters: segmentAllowed) ?? runID
-        for prefix in ["/v1/runs/\(runID)/files/", "/v1/runs/\(escapedRunID)/files/"] {
-            if path.hasPrefix(prefix) {
-                let remainder = String(path.dropFirst(prefix.count))
-                return remainder.removingPercentEncoding ?? remainder
-            }
-        }
-        return nil
     }
 }
 
@@ -246,11 +228,18 @@ extension CloudSessionRepository {
         return CloudRunFilePath.decodeFilePreview(data: data, relpath: cleanRelpath)
     }
 
-    func attachmentData(sessionID: String, attachmentID: String) async throws -> Data {
-        guard let relpath = attachmentRelpath(for: sessionID, attachmentID: attachmentID) else {
+    func attachmentData(sessionID: String, attachmentID: String, uri: String? = nil) async throws -> Data {
+        // Room events and cached messages may render before a history request
+        // has populated the repository. Their run-file URI is self-contained.
+        if let uri, let url = URLComponents(string: uri),
+           let file = CloudRunFilePath.extractRunFileComponents(from: url.percentEncodedPath) {
+            return try await fetchRunFile(runID: file.runID, relpath: file.relpath, inputID: attachmentID)
+        }
+        guard let path = attachmentRelpath(for: sessionID, attachmentID: attachmentID) ?? uri?.trimmed.nilIfEmpty else {
             throw APIError.http(status: 404, message: "Attachment not found.")
         }
-        return try await sessionFileData(sessionID: sessionID, path: relpath)
+        let runID = await resolveRunID(for: sessionID)
+        return try await fetchRunFile(runID: runID, relpath: path, inputID: attachmentID)
     }
 
     func sessionFileData(sessionID: String, path: String) async throws -> Data {
@@ -261,10 +250,10 @@ extension CloudSessionRepository {
         guard let relativePath = APIClient.sameOriginPath(for: url, baseURL: client.baseURL) else {
             throw APIError.invalidURL(url.absoluteString)
         }
-        let pathOnly = relativePath.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? relativePath
-        if let components = CloudRunFilePath.extractRunFileComponents(from: pathOnly) {
-            let cleanRelpath = try CloudRunFilePath.normalizeRelpath(components.relpath, runID: components.runID)
-            return try await fetchCloudRunFileBytesWithTicketRetry(runID: components.runID, relpath: cleanRelpath)
+        if let address = URLComponents(string: relativePath),
+           let file = CloudRunFilePath.extractRunFileComponents(from: address.percentEncodedPath) {
+            let inputID = address.queryItems?.first { $0.name == "input_id" }?.value
+            return try await fetchRunFile(runID: file.runID, relpath: file.relpath, inputID: inputID)
         }
         return try await fetchAuthenticatedBytes(path: relativePath)
     }
@@ -272,40 +261,36 @@ extension CloudSessionRepository {
     private func fetchCloudRunFileData(sessionID: String, path: String) async throws -> (data: Data, relpath: String) {
         let runID = await resolveRunID(for: sessionID)
         let cleanRelpath = try CloudRunFilePath.normalizeRelpath(path, runID: runID)
-        let data = try await fetchCloudRunFileBytesWithTicketRetry(runID: runID, relpath: cleanRelpath)
+        let data = try await fetchRunFile(runID: runID, relpath: cleanRelpath)
         return (data, cleanRelpath)
     }
 
-    private func fetchCloudRunFileBytesWithTicketRetry(runID: String, relpath: String) async throws -> Data {
+    private func fetchRunFile(runID: String, relpath: String, inputID: String? = nil) async throws -> Data {
+        let basePath = try CloudRunFilePath.runFilePath(runID: runID, relpath: relpath)
+        func download(ticket: String?) async throws -> Data {
+            // The upload ID selects the immutable attachment even after a
+            // different file has replaced it at the same workspace path.
+            let query = [
+                inputID?.nilIfEmpty.map { URLQueryItem(name: "input_id", value: $0) },
+                ticket?.nilIfEmpty.map { URLQueryItem(name: "ticket", value: $0) }
+            ].compactMap { $0 }
+            return try await fetchAuthenticatedBytes(path: Self.queryPath(basePath, queryItems: query))
+        }
+
         let ticket = await ensureFreshResourceTicket()
         do {
-            return try await fetchRunFileBytes(runID: runID, relpath: relpath, ticket: ticket)
+            return try await download(ticket: ticket)
         } catch let APIError.http(status, _) where status == 401 {
             let refreshed = await refreshResourceTicket(replacing: ticket)
             guard refreshed != ticket else {
                 throw APIError.http(status: 401, message: "File preview authorization expired.")
             }
-            return try await fetchRunFileBytes(runID: runID, relpath: relpath, ticket: refreshed)
+            return try await download(ticket: refreshed)
         }
-    }
-
-    private func fetchRunFileBytes(runID: String, relpath: String, ticket: String?) async throws -> Data {
-        let basePath = try CloudRunFilePath.runFilePath(runID: runID, relpath: relpath)
-        let path: String
-        if let ticket, !ticket.isEmpty {
-            path = Self.queryPath(basePath, queryItems: [URLQueryItem(name: "ticket", value: ticket)])
-        } else {
-            path = basePath
-        }
-        return try await fetchAuthenticatedBytes(path: path)
     }
 
     private func fetchAuthenticatedBytes(path: String) async throws -> Data {
-        let request = try client.makeRequest(path: path, method: "GET", accept: "*/*")
-        let (data, response) = try await client.session.data(for: request, delegate: BackendRedirectDelegate.shared)
-        guard let http = response as? HTTPURLResponse else {
-            throw APIError.invalidResponse
-        }
+        let (data, http) = try await client.getResource(path)
         if (200..<300).contains(http.statusCode) {
             return data
         }

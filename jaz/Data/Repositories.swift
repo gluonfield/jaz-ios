@@ -31,7 +31,7 @@ protocol SessionRepository: AnyObject {
     func mergeRepoFromMain(sessionID: String) async throws -> RepoInfo
     func restoreRepoWorktree(sessionID: String) async throws -> RepoInfo
     func sessionFile(sessionID: String, path: String) async throws -> SessionFileRead
-    func attachmentData(sessionID: String, attachmentID: String) async throws -> Data
+    func attachmentData(sessionID: String, attachmentID: String, uri: String?) async throws -> Data
     func sessionFileData(sessionID: String, path: String) async throws -> Data
     func authenticatedData(for url: URL) async throws -> Data
     func previewURL(for url: URL) async throws -> URL
@@ -233,7 +233,7 @@ final class RemoteSessionRepository: SessionRepository {
         ))
     }
 
-    func attachmentData(sessionID: String, attachmentID: String) async throws -> Data {
+    func attachmentData(sessionID: String, attachmentID: String, uri: String? = nil) async throws -> Data {
         try await client.getData(Self.pathComponentPath(["v1", "sessions", sessionID, "attachments", attachmentID]))
     }
 

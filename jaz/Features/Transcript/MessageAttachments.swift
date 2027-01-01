@@ -15,6 +15,10 @@ nonisolated struct MessageAttachmentItem: Identifiable, Hashable, Sendable {
         TranscriptImageKind.isImage(name: name, mimeType: mimeType)
     }
 
+    func imageSource(sessionID: String) -> TranscriptImageSource {
+        .attachment(sessionID: sessionID, attachmentID: id, uri: uri ?? serverPath)
+    }
+
     var detail: String {
         uploading ? "Uploading" : size.map(formatSize) ?? ""
     }
@@ -154,10 +158,10 @@ private struct MessageAttachmentsView: View {
                 FlowLayout(spacing: 6, horizontalAlignment: .trailing) {
                     ForEach(images) { item in
                         Button {
-                            viewerSelection = ImageViewerSelection(id: item.id)
+                            viewerSelection = ImageViewerSelection(id: item.imageSource(sessionID: sessionID).key)
                         } label: {
                             TranscriptImageTile(
-                                source: .attachment(sessionID: sessionID, attachmentID: item.id),
+                                source: item.imageSource(sessionID: sessionID),
                                 side: side
                             )
                                 .opacity(item.uploading ? 0.55 : 1)
@@ -176,12 +180,12 @@ private struct MessageAttachmentsView: View {
                     TranscriptImageViewer(
                         images: images.map {
                             TranscriptViewerImage(
-                                source: .attachment(sessionID: sessionID, attachmentID: $0.id),
+                                source: $0.imageSource(sessionID: sessionID),
                                 name: $0.name,
                                 size: $0.size
                             )
                         },
-                        selection: TranscriptImageSource.attachment(sessionID: sessionID, attachmentID: selection.id).key
+                        selection: selection.id
                     )
                 }
             }
@@ -361,18 +365,11 @@ struct TranscriptImageViewer: View {
 }
 
 private struct ZoomableTranscriptImage: View {
-    @Environment(ConnectionStore.self) private var connection
-
     var source: TranscriptImageSource
     var selected: Bool
     var store: TranscriptImageStore
     var onLoad: (UIImage) -> Void
     var onZoomChange: (Bool) -> Void
-
-    @State private var image: UIImage?
-    @State private var loadedSource: TranscriptImageSource?
-    @State private var failed = false
-    @State private var retryAttempt = 0
 
     private var previewImage: UIImage? {
         store.cachedImage(for: source, tier: .full)
@@ -380,23 +377,14 @@ private struct ZoomableTranscriptImage: View {
             ?? store.cachedImage(for: source, tier: .thumbnail)
     }
 
-    private struct ViewerLoadKey: Hashable {
-        var source: TranscriptImageSource
-        var retryAttempt: Int
-    }
-
     var body: some View {
-        ZStack {
-            if let image, loadedSource == source {
+        TranscriptImageLoader(source: source, tier: .full, store: store) { phase, retry in
+            switch phase {
+            case let .loaded(image):
                 ZoomableImageScrollView(image: image, selected: selected, onZoomChange: onZoomChange)
-            } else if failed {
-                Button {
-                    store.invalidateCached(source: source)
-                    image = nil
-                    loadedSource = nil
-                    failed = false
-                    retryAttempt += 1
-                } label: {
+                    .onChange(of: ObjectIdentifier(image), initial: true) { onLoad(image) }
+            case .failed:
+                Button(action: retry) {
                     VStack(spacing: 10) {
                         Image(systemName: "photo.badge.exclamationmark")
                             .font(.jazSystem(24, weight: .medium))
@@ -412,52 +400,23 @@ private struct ZoomableTranscriptImage: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Couldn't load image")
                 .accessibilityHint("Retries loading the image")
-            } else if let preview = previewImage {
-                Image(uiImage: preview)
-                    .resizable()
-                    .scaledToFit()
-                    .overlay(alignment: .bottomTrailing) {
-                        ProgressView()
-                            .tint(.white.opacity(0.8))
-                            .padding(16)
-                    }
-            } else {
-                ProgressView()
-                    .tint(.white)
+            case .loading:
+                if let preview = previewImage {
+                    Image(uiImage: preview)
+                        .resizable()
+                        .scaledToFit()
+                        .overlay(alignment: .bottomTrailing) {
+                            ProgressView()
+                                .tint(.white.opacity(0.8))
+                                .padding(16)
+                        }
+                } else {
+                    ProgressView()
+                        .tint(.white)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: ViewerLoadKey(source: source, retryAttempt: retryAttempt)) {
-            if loadedSource != source {
-                image = nil
-                failed = false
-            }
-            if let cached = store.cachedImage(for: source, tier: .full) {
-                image = cached
-                loadedSource = source
-                failed = false
-                onLoad(cached)
-                return
-            }
-            let loaded = await store.image(
-                for: source,
-                tier: .full,
-                repository: connection.repository
-            )
-            guard !Task.isCancelled else {
-                return
-            }
-            if let loaded {
-                image = loaded
-                loadedSource = source
-                failed = false
-                onLoad(loaded)
-            } else {
-                image = nil
-                loadedSource = nil
-                failed = true
-            }
-        }
     }
 }
 

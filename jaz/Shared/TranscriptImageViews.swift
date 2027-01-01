@@ -46,9 +46,7 @@ struct TranscriptImageLoader<Content: View>: View {
     private struct LoadKey: Hashable {
         var source: TranscriptImageSource
         var tier: TranscriptImageTier
-        var baseURL: String
-        var mode: ServerMode
-        var connected: Bool
+        var repository: ObjectIdentifier?
         var checking: Bool
         var sessionGeneration: Int
         var retryAttempt: Int
@@ -63,9 +61,7 @@ struct TranscriptImageLoader<Content: View>: View {
         return LoadKey(
             source: source,
             tier: tier,
-            baseURL: usesConnection ? connection.baseURL : "",
-            mode: usesConnection ? connection.mode : .local,
-            connected: usesConnection ? (connection.repository != nil) : true,
+            repository: usesConnection ? connection.repository.map(ObjectIdentifier.init) : nil,
             checking: usesConnection ? (connection.status == .checking) : false,
             sessionGeneration: source.sessionFileSessionID != nil ? refreshGeneration : 0,
             retryAttempt: retryAttempt
