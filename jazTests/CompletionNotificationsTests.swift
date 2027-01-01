@@ -54,6 +54,25 @@ final class CompletionNotificationsTests: XCTestCase {
         XCTAssertEqual(count(done), 0)
     }
 
+    func testLocalBotNotificationUsesTheReplyWithoutMarkup() throws {
+        func body(_ preview: String?, kind: String = "bot") throws -> String {
+            let previous = Bot(id: "a", kind: kind, name: "Research", avatar: .defaultCloud, status: "running")
+            var next = previous
+            next.status = "idle"
+            next.completedAt = finished
+            next.preview = preview
+            let completion = try XCTUnwrap(ConversationCompletion.bots(previous: [previous], current: [next]).first)
+            return completion.request(installation: "phone").content.body
+        }
+        XCTAssertEqual(try body("## **Résumé** [ready](https://example.org)"), "Résumé ready")
+        XCTAssertEqual(try body("Ada: **Done**\n\n- All   `checks` passed.", kind: "group"), "Ada: Done All checks passed.")
+        let line = String(repeating: "👩🏽‍💻", count: 140)
+        XCTAssertEqual(try body(line), line)
+        XCTAssertEqual(try body(line + "more"), line + "…")
+        XCTAssertEqual(try body("  \n "), "A reply is ready.")
+        XCTAssertEqual(try body(nil), "A reply is ready.")
+    }
+
     func testBotAndGroupCompletionsRouteToTheParentChatOnly() {
         let bot = Bot(id: "a", kind: "bot", name: "Research", avatar: .defaultCloud, status: "running")
         var done = bot

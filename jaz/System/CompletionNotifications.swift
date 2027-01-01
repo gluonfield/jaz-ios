@@ -9,6 +9,7 @@ struct ConversationCompletion {
     let kind: String
     let title: String
     let date: Date
+    var preview: String?
 
     static func threads(previous: [JazSession], current: [JazSession]) -> [Self] {
         let known = Dictionary(previous.lazy.map { ($0.id, $0.completedAt ?? "") }, uniquingKeysWith: { _, last in last })
@@ -36,7 +37,7 @@ struct ConversationCompletion {
             guard bot.kind == "bot" || bot.isGroup, !members.contains(bot.id), !bot.isWorking, bot.waiting != true,
                   ["idle", "completed"].contains(bot.status), let prior = known[bot.id],
                   let date = advanced(from: prior, to: bot.completedAt) else { return nil }
-            return Self(id: bot.id, kind: bot.kind, title: bot.name, date: date)
+            return Self(id: bot.id, kind: bot.kind, title: bot.name, date: date, preview: bot.preview)
         }
     }
 
@@ -45,10 +46,27 @@ struct ConversationCompletion {
         return date
     }
 
+    /// The bot list already carries the latest reply, including a group
+    /// speaker's name. Keep link labels and count whole characters.
+    private var body: String {
+        guard kind != "chat" else { return "Your thread finished." }
+        let message = preview ?? ""
+        let text = message.split(whereSeparator: \.isNewline).map { line in
+            let markdown = String(line)
+            guard let parsed = try? AttributedString(markdown: markdown) else {
+                return BotDirectory.plainPreview(markdown)
+            }
+            return String(parsed.characters)
+        }.joined(separator: " ")
+        let plain = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !plain.isEmpty else { return "A reply is ready." }
+        return plain.count > 140 ? String(plain.prefix(140)) + "…" : plain
+    }
+
     func request(installation: String) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
         content.title = title
-        content.body = kind == "chat" ? "Your thread finished." : "A reply is ready."
+        content.body = body
         content.sound = .default
         content.categoryIdentifier = "JAZ_OPEN"
         content.userInfo = ["session_id": id, "kind": kind, "installation_id": installation]
