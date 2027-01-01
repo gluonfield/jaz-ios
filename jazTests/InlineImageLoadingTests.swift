@@ -37,6 +37,68 @@ final class InlineImageLoadingTests: XCTestCase {
         UserDefaults(suiteName: defaultsSuiteName)?.removePersistentDomain(forName: defaultsSuiteName)
     }
 
+    func testImagesBetweenWordsPreserveCaptionsAndSkipLiteralExamples() {
+        let line = #"Before ![One](plots/a (2).png) and ![Two](<plots/b c.jpg> "Title") after."#
+        XCTAssertEqual(MarkdownBlockParser.parse(line).map(\.kind), [
+            .prose("Before"), .image(alt: "One", source: "plots/a (2).png", title: nil),
+            .prose("and"), .image(alt: "Two", source: "plots/b c.jpg", title: "Title"), .prose("after.")
+        ])
+        let code = #"``![Example](one.png)`` and \![Example](two.png)"#
+        XCTAssertEqual(MarkdownBlockParser.parse(code).map(\.kind), [.prose(code)])
+    }
+
+    func testTapBackendMarkdownImageReusesAuthenticatedBytesInViewer() async throws {
+        defer { AccessibilityAutomation.restore() }
+        let png = makePNG(color: .orange, size: CGSize(width: 320, height: 180))
+        let path = "/v1/sessions/s1/file?path=plots%2Fa%20%2B%20b.png&raw=1"
+        var requests: [URLRequest] = []
+        StubBackendURLProtocol.handler = { request in
+            requests.append(request)
+            guard request.url?.absoluteString == self.connection.baseURL + path else { return (404, Data()) }
+            return (200, png)
+        }
+        let view = MarkdownText(text: "Here is ![Chart](/v1/sessions/s1/file?path=plots%2Fa%20%2B%20b.png) in context.")
+            .environment(\.transcriptSessionID, "s1")
+            .environment(connection)
+            .environment(SkillCatalogStore(connection: connection))
+        let shown = try showInWindow(view)
+        window = shown.window
+        defer { TranscriptImageStore.shared.reset() }
+        let frame = await shown.window.accessibilityFrame(of: "Open image, Chart", within: .seconds(2))
+        XCTAssertEqual(requests.first?.value(forHTTPHeaderField: "Authorization"), "Bearer test-token")
+        let rect = shown.window.convert(try XCTUnwrap(frame), from: nil)
+        let tapped = await SyntheticFinger.tap(CGPoint(x: rect.midX, y: rect.midY), in: shown.window)
+        XCTAssertTrue(tapped)
+        let opened = await layoutSettles(shown.window) {
+            shown.window.descendants(of: ZoomingImageView.self).contains { $0.contentSize.width > 0 }
+        }
+        XCTAssertTrue(opened)
+        XCTAssertEqual(requests.count, 1)
+    }
+
+    func testProjectedRelativeURLLoadsAsBackendResourceAndNeverAsAFileName() async throws {
+        let path = "/v1/sessions/s1/attachments/image-1"
+        let png = makePNG(color: .red, size: CGSize(width: 140, height: 110))
+        var requests: [URLRequest] = []
+        StubBackendURLProtocol.handler = { request in
+            requests.append(request)
+            return (200, png)
+        }
+        let projected = try JSONDecoder().decode(ProjectedImage.self, from: Data(#"{"url":"/v1/sessions/s1/attachments/image-1","media_type":"image/png"}"#.utf8))
+        let source = try XCTUnwrap(projected.transcriptImageSource(sessionID: "s1"))
+        let image = await store.image(for: source, tier: .thumbnail, repository: connection.repository)
+        XCTAssertNotNil(image)
+        XCTAssertEqual(requests.first?.url?.absoluteString, connection.baseURL + path)
+        XCTAssertEqual(requests.first?.value(forHTTPHeaderField: "Authorization"), "Bearer test-token")
+        for path in ["/v1/auth/me", "/v1/sessions/s1/%2e%2e/private", "/v1/sessions/s1/transcript"] {
+            if let source = ProjectedImage(url: path).transcriptImageSource(sessionID: "s1") {
+                let denied = await store.image(for: source, tier: .inline, repository: connection.repository)
+                XCTAssertNil(denied)
+            }
+        }
+        XCTAssertEqual(requests.count, 1)
+    }
+
     func testLoadingStateRendersNativeProgressIndicatorAndTransitionsToImage() async throws {
         let png = makePNG(color: .systemTeal, size: CGSize(width: 240, height: 160))
         var releaseGate: CheckedContinuation<Void, Never>?

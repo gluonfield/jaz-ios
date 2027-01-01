@@ -248,7 +248,13 @@ final class RemoteSessionRepository: SessionRepository {
         guard let relativePath = APIClient.sameOriginPath(for: url, baseURL: client.baseURL) else {
             throw APIError.invalidURL(url.absoluteString)
         }
-        return try await client.getData(relativePath, accept: "image/*,*/*;q=0.8")
+        // A session file otherwise returns JSON metadata, even for image/*.
+        var path = relativePath
+        if url.path.wholeMatch(of: #/\/v1/sessions/[^/]+/file/#) != nil,
+           URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(where: { $0.name == "raw" }) != true {
+            path += url.query == nil ? "?raw=1" : "&raw=1"
+        }
+        return try await client.getData(path, accept: "image/*,*/*;q=0.8")
     }
 
     func previewURL(for url: URL) async throws -> URL {

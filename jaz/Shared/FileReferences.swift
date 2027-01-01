@@ -218,7 +218,7 @@ nonisolated enum FileReferenceParser {
         return output
     }
 
-    private static func markdownLinkEnd(in source: String, at start: String.Index) -> String.Index? {
+    static func markdownLinkEnd(in source: String, at start: String.Index) -> String.Index? {
         var labelStart = start
 
         if source[start] == "!" {

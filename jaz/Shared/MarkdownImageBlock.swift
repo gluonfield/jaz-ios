@@ -32,16 +32,8 @@ struct MarkdownImageBlock: View {
         source.trimmed
     }
 
-    private var url: URL? {
-        URL(string: trimmedSource)
-    }
-
     private var previewURL: URL? {
-        guard let url,
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https"
-        else { return nil }
-        return url
+        TranscriptImageSource.imageURL(trimmedSource)
     }
 
     private var fileReference: FileReference? {
@@ -80,7 +72,7 @@ struct MarkdownImageBlock: View {
             return .dataURI(trimmed)
         }
         if let previewURL {
-            return .webImage(previewURL)
+            return .webImage(previewURL, sessionID: sessionID)
         }
         if let fileReference, let sessionID {
             return .sessionFile(sessionID: sessionID, path: fileReference.path)
@@ -89,7 +81,7 @@ struct MarkdownImageBlock: View {
     }
 
     private var openAction: ExternalOpenAction? {
-        if let previewURL {
+        if let previewURL, previewURL.scheme != nil {
             return ExternalOpenAction(
                 menuTitle: "Open link",
                 menuIcon: "safari",

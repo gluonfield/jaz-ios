@@ -16,7 +16,7 @@ extension EnvironmentValues {
 nonisolated enum TranscriptImageSource: Hashable, Sendable {
     case attachment(sessionID: String, attachmentID: String)
     case sessionFile(sessionID: String, path: String)
-    case webImage(URL)
+    case webImage(URL, sessionID: String? = nil)
     case webSVG(String)
     case dataURI(String)
 
@@ -26,7 +26,7 @@ nonisolated enum TranscriptImageSource: Hashable, Sendable {
             "attachment:\(sessionID):\(attachmentID)"
         case let .sessionFile(sessionID, path):
             "file:\(sessionID):\(path)"
-        case let .webImage(url):
+        case let .webImage(url, _):
             "web:\(url.absoluteString)"
         case let .webSVG(address):
             "svg:\(address)"
@@ -35,20 +35,34 @@ nonisolated enum TranscriptImageSource: Hashable, Sendable {
         }
     }
 
+    /// Keep the encoded path and query intact until the repository can
+    /// resolve a backend-relative image against the active connection.
+    static func imageURL(_ value: String) -> URL? {
+        if value.hasPrefix("//") { return URL(string: "https:" + value) }
+        if value.hasPrefix("/v1/") { return URL(string: value) }
+        if value.hasPrefix("v1/") { return URL(string: "/" + value) }
+        guard let url = URL(string: value), let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else { return nil }
+        return url
+    }
+
     var requiresRepository: Bool {
         switch self {
         case .attachment, .sessionFile:
             true
-        case .webImage, .webSVG, .dataURI:
+        case let .webImage(url, _):
+            url.scheme == nil
+        case .webSVG, .dataURI:
             false
         }
     }
 
     var sessionFileSessionID: String? {
-        if case let .sessionFile(sessionID, _) = self {
-            return sessionID
+        switch self {
+        case let .sessionFile(sessionID, _): sessionID
+        case let .webImage(url, sessionID) where url.path.hasPrefix("/v1/"): sessionID
+        default: nil
         }
-        return nil
     }
 
     /// True when loading this source depends on the paired backend's auth/repository
@@ -57,8 +71,8 @@ nonisolated enum TranscriptImageSource: Hashable, Sendable {
         switch self {
         case .attachment, .sessionFile:
             true
-        case let .webImage(url):
-            !baseURL.isEmpty && APIClient.sameOriginPath(for: url, baseURL: baseURL) != nil
+        case let .webImage(url, _):
+            url.scheme == nil || (!baseURL.isEmpty && APIClient.sameOriginPath(for: url, baseURL: baseURL) != nil)
         case .webSVG, .dataURI:
             false
         }
@@ -274,7 +288,14 @@ final class TranscriptImageStore {
                 fetched = try? await repository?.attachmentData(sessionID: sessionID, attachmentID: attachmentID)
             case let .sessionFile(sessionID, path):
                 fetched = try? await repository?.sessionFileData(sessionID: sessionID, path: path)
-            case let .webImage(url):
+            case let .webImage(address, _):
+                let url: URL
+                if address.scheme == nil {
+                    guard let resolved = try? repository?.client.makeURL(address.absoluteString) else { return nil }
+                    url = resolved
+                } else {
+                    url = address
+                }
                 if let repository, let path = APIClient.sameOriginPath(for: url, baseURL: repository.baseURL) {
                     guard Self.isBackendImagePath(path) else { return nil }
                     fetched = try? await repository.authenticatedData(for: url)
@@ -340,9 +361,10 @@ final class TranscriptImageStore {
               !path.contains("\\"),
               !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." })
         else { return false }
-        return path == "/v1/org/icon" || [
-            "/v1/runs/", "/v1/sessions/", "/v1/spaces/",
-        ].contains(where: { path.hasPrefix($0) })
+        return path == "/v1/org/icon"
+            || path.wholeMatch(of: #/\/v1/sessions/[^/]+/(file|attachments/[^/]+|assets/.+)/#) != nil
+            || path.wholeMatch(of: #/\/v1/runs/[^/]+/files/.+/#) != nil
+            || path.wholeMatch(of: #/\/v1/(spaces/[^/]+|bots/[^/]+/project)/files/content/#) != nil
     }
 
     nonisolated static func decodeDataURI(_ uri: String) -> Data? {

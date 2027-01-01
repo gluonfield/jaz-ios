@@ -284,12 +284,24 @@ nonisolated enum MarkdownBlockParser {
 
         func flushProse() {
             let value = proseLines.joined(separator: "\n").trimmed
-            guard !value.isEmpty else {
-                proseLines.removeAll()
+            proseLines.removeAll()
+            guard !value.isEmpty else { return }
+            guard value.contains("![") else {
+                append(.prose(displayText(value)))
                 return
             }
-            append(.prose(displayText(value)))
-            proseLines.removeAll()
+            func prose(_ text: Substring) {
+                let trimmed = String(text).trimmed
+                if !trimmed.isEmpty { append(.prose(displayText(trimmed))) }
+            }
+            var start = value.startIndex
+            for range in imageRanges(in: value) {
+                guard let image = parseImage(String(value[range])) else { continue }
+                prose(value[start..<range.lowerBound])
+                append(.image(alt: displayText(image.alt), source: image.source, title: image.title.map(displayText)))
+                start = range.upperBound
+            }
+            prose(value[start...])
         }
 
         func flushCode(language: String?) {
@@ -340,17 +352,6 @@ nonisolated enum MarkdownBlockParser {
                     rows: table.rows.map { $0.map(displayText) }
                 ))
                 index = table.nextIndex
-                continue
-            }
-
-            if let image = parseImage(trimmedLine) {
-                flushProse()
-                append(.image(
-                    alt: displayText(image.alt),
-                    source: image.source,
-                    title: image.title.map(displayText)
-                ))
-                index += 1
                 continue
             }
 
@@ -643,6 +644,30 @@ nonisolated enum MarkdownBlockParser {
         return output
     }
 
+    /// Leave escaped examples, inline code and ordinary link destinations alone.
+    private static func imageRanges(in text: String) -> [Range<String.Index>] {
+        var ranges: [Range<String.Index>] = []
+        var cursor = text.startIndex
+        var codeTicks = 0
+        while cursor < text.endIndex, !Task.isCancelled {
+            let character = text[cursor]
+            if character == "`" {
+                let ticks = text[cursor...].prefix { $0 == "`" }.count
+                if codeTicks == 0 { codeTicks = ticks }
+                else if ticks == codeTicks { codeTicks = 0 }
+                cursor = text.index(cursor, offsetBy: ticks)
+            } else if codeTicks == 0 && character == "\\" {
+                cursor = text.index(cursor, offsetBy: 2, limitedBy: text.endIndex) ?? text.endIndex
+            } else if codeTicks == 0, let end = FileReferenceParser.markdownLinkEnd(in: text, at: cursor) {
+                if character == "!" { ranges.append(cursor..<end) }
+                cursor = end
+            } else {
+                cursor = text.index(after: cursor)
+            }
+        }
+        return ranges
+    }
+
     private static func parseImage(_ line: String) -> (alt: String, source: String, title: String?)? {
         guard line.hasPrefix("!["),
               let closeAlt = line.firstIndex(of: "]")
@@ -682,6 +707,7 @@ nonisolated enum MarkdownBlockParser {
         }
 
         let title = unquotedMarkdownTitle(remaining)
+        if !remaining.isEmpty && title == nil && !value.hasPrefix("<") { return (value, nil) }
         return (source, title)
     }
 
@@ -690,7 +716,7 @@ nonisolated enum MarkdownBlockParser {
         guard trimmed.count >= 2 else { return nil }
         guard let first = trimmed.first, let last = trimmed.last else { return nil }
         guard (first == "\"" && last == "\"") || (first == "'" && last == "'") else {
-            return trimmed.isEmpty ? nil : trimmed
+            return nil
         }
         let unquoted = String(trimmed.dropFirst().dropLast()).trimmed
         return unquoted.isEmpty ? nil : unquoted

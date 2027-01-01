@@ -42,17 +42,15 @@ nonisolated struct ProjectedImage: Codable, Hashable, Sendable {
             if rawURL.lowercased().hasPrefix("data:") {
                 return .dataURI(rawURL)
             }
-            if let parsed = URL(string: rawURL),
-               let scheme = parsed.scheme?.lowercased(),
-               scheme == "http" || scheme == "https" {
-                return .webImage(parsed)
+            if let parsed = TranscriptImageSource.imageURL(rawURL) {
+                return .webImage(parsed, sessionID: sessionID)
             }
         }
-        if let path = path?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !path.isEmpty,
-           let sessionID,
-           !sessionID.isEmpty {
-            return .sessionFile(sessionID: sessionID, path: path)
+        if let path = path?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
+            if let url = TranscriptImageSource.imageURL(path) { return .webImage(url, sessionID: sessionID) }
+            if let sessionID, !sessionID.isEmpty {
+                return .sessionFile(sessionID: sessionID, path: path)
+            }
         }
         return nil
     }

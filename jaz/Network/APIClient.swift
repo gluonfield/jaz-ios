@@ -479,7 +479,7 @@ final class APIClient {
 
     /// Returns a backend-relative `/path?query` when `url` shares the exact
     /// scheme, host and effective port of `baseURL` without embedded credentials.
-    static func sameOriginPath(for url: URL, baseURL: String) -> String? {
+    nonisolated static func sameOriginPath(for url: URL, baseURL: String) -> String? {
         guard let base = URLComponents(string: BackendSettings.normalizeBaseURL(baseURL)),
               let baseScheme = base.scheme?.lowercased(),
               baseScheme == "http" || baseScheme == "https",
@@ -519,7 +519,7 @@ final class APIClient {
         return relativePath
     }
 
-    private static func effectivePort(scheme: String, port: Int?) -> Int? {
+    private nonisolated static func effectivePort(scheme: String, port: Int?) -> Int? {
         if let port {
             return port
         }
