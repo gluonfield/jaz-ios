@@ -50,7 +50,13 @@ struct ConversationCompletion {
     /// speaker's name. Keep link labels and count whole characters.
     private var body: String {
         guard kind != "chat" else { return "Your thread finished." }
-        let message = preview ?? ""
+        // Both bot lists can shorten a reply in the middle of a Markdown
+        // destination. Keep the label without showing the partial URL.
+        let message = (preview ?? "").replacingOccurrences(
+            of: #"!?\[([^\]]*)\]\([^)]*…$"#,
+            with: "$1…",
+            options: .regularExpression
+        )
         let text = message.split(whereSeparator: \.isNewline).map { line in
             let markdown = String(line)
             guard let parsed = try? AttributedString(markdown: markdown) else {

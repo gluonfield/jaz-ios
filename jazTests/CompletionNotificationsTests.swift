@@ -66,6 +66,7 @@ final class CompletionNotificationsTests: XCTestCase {
         }
         XCTAssertEqual(try body("## **Résumé** [ready](https://example.org)"), "Résumé ready")
         XCTAssertEqual(try body("Ada: **Done**\n\n- All   `checks` passed.", kind: "group"), "Ada: Done All checks passed.")
+        XCTAssertEqual(try body("Read the [summary](https://example.org/long…"), "Read the summary…")
         let line = String(repeating: "👩🏽‍💻", count: 140)
         XCTAssertEqual(try body(line), line)
         XCTAssertEqual(try body(line + "more"), line + "…")
