@@ -52,12 +52,12 @@ struct ComposerBar<Options: View, Accessories: View>: View {
             }
             ZStack(alignment: .bottom) {
                 if let recorder {
-                    recorder.transition(.opacity)
+                    recorder.transition(.opacity.combined(with: .scale(scale: 0.985)))
                 } else {
-                    inputRow.transition(.opacity)
+                    inputRow.transition(.opacity.combined(with: .scale(scale: 0.985)))
                 }
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: recorder != nil)
+            .animation(reduceMotion ? nil : .spring(duration: 0.26, bounce: 0), value: recorder != nil)
         }
         .jazInputSurface(compact: true)
         .composerPopover(mentionPanel) {

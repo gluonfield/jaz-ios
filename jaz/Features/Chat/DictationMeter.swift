@@ -43,25 +43,87 @@ struct DictationMeter: View {
     let dictation: ComposerDictation
     @State private var waveform = DictationWaveform()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var scheme
+
+    private var animate: Bool {
+        !reduceMotion && scenePhase == .active
+    }
+
+    private var accent: Color {
+        scheme == .dark ? Color(red: 0.42, green: 0.73, blue: 1) : Color.blue
+    }
 
     var body: some View {
         let level = dictation.level
-        TimelineView(.animation(paused: reduceMotion)) { timeline in
-            Canvas { context, size in
-                let time = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
-                waveform.bars(at: time, width: size.width) { x, sampleHeight, opacity in
-                    let height = reduceMotion ? 3 + min(1, level * 6) * 23 : sampleHeight
-                    let rect = CGRect(x: x - 1.5, y: (size.height - height) / 2, width: 3, height: height)
-                    context.fill(Path(roundedRect: rect, cornerRadius: 1.5), with: .color(JazTheme.ink2.opacity(opacity)))
+        HStack(spacing: 8) {
+            LiveRecordingDot(color: accent, animate: animate)
+            TimelineView(.animation(paused: !animate)) { timeline in
+                Canvas { context, size in
+                    let time = animate ? timeline.date.timeIntervalSinceReferenceDate : 0
+                    let width = max(1, size.width)
+                    waveform.bars(at: time, width: size.width) { x, sampleHeight, edgeFade in
+                        let position = min(1, max(0, x / width))
+                        let normalized = (sampleHeight - 3) / 23
+                        let idle = animate
+                            ? 0.06 + 0.05 * (0.5 + 0.5 * sin(time * 2.8 - position * 12))
+                            : 0.14
+                        let strength = animate ? max(normalized, idle) : max(min(1, level * 6), 0.14)
+                        let height = 3.5 + strength * 22
+                        let rect = CGRect(x: x - 1.5, y: (size.height - height) / 2, width: 3, height: height)
+                        let opacity = (0.28 + strength * 0.72) * (0.3 + position * 0.7) * edgeFade
+                        context.fill(Path(roundedRect: rect, cornerRadius: 1.5), with: .color(accent.opacity(opacity)))
+                    }
                 }
             }
+            .frame(height: 32)
+            .mask {
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0),
+                        .init(color: .black, location: 0.1),
+                        .init(color: .black, location: 0.96),
+                        .init(color: .clear, location: 1),
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            }
+            .clipped()
         }
-        .frame(height: 32)
-        .clipped()
+        .padding(.leading, 4)
         .onChange(of: level, initial: true) { _, level in
             waveform.record(level, at: Date.timeIntervalSinceReferenceDate)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Listening")
+    }
+}
+
+private struct LiveRecordingDot: View {
+    let color: Color
+    let animate: Bool
+    @State private var breathing = false
+
+    var body: some View {
+        Circle()
+            .fill(color)
+            .frame(width: 6, height: 6)
+            .scaleEffect(animate && breathing ? 1.18 : 0.88)
+            .opacity(animate && breathing ? 1 : 0.58)
+            .accessibilityHidden(true)
+            .task(id: animate) {
+                guard animate else {
+                    var transaction = Transaction()
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        breathing = false
+                    }
+                    return
+                }
+                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                    breathing = true
+                }
+            }
     }
 }
