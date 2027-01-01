@@ -235,7 +235,7 @@ private struct DraftImageViewer: View {
             Color.black
                 .ignoresSafeArea()
             if let image {
-                ZoomableImageScrollView(image: image, selected: true, onZoomChange: { _ in })
+                ZoomableImageScrollView(image: image)
                     .ignoresSafeArea()
             }
         }
@@ -263,10 +263,7 @@ private struct DraftImageViewer: View {
         .statusBarHidden()
         .preferredColorScheme(.dark)
         .task(id: attachment.id) {
-            let data = attachment.data
-            image = await Task.detached(priority: .userInitiated) {
-                TranscriptImageStore.downsample(data, maxPixelSize: TranscriptImageTier.full.rawValue)
-            }.value
+            image = await TranscriptImageStore.decode(attachment.data)
         }
     }
 }

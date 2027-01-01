@@ -464,8 +464,8 @@ private struct ZoomableTranscriptImage: View {
 /// UIKit scroll view zoom: pinch, pan, bounce and double-tap to zoom.
 struct ZoomableImageScrollView: UIViewRepresentable {
     var image: UIImage
-    var selected: Bool
-    var onZoomChange: (Bool) -> Void
+    var selected = true
+    var onZoomChange: (Bool) -> Void = { _ in }
 
     func makeUIView(context: Context) -> ZoomingImageView {
         ZoomingImageView(image: image)

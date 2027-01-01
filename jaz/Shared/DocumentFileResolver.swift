@@ -71,11 +71,11 @@ enum DocumentFileResolver {
     }
 
     nonisolated enum Format: String {
-        case markdown, html, svg, pdf, word, spreadsheet, presentation, source
+        case markdown, html, svg, image, pdf, word, spreadsheet, presentation, source
 
         var isMarkup: Bool { self == .html || self == .svg }
         var hasPages: Bool { self == .pdf || self == .presentation }
-        var readsOwnBytes: Bool { hasPages || self == .word || self == .spreadsheet }
+        var readsOwnBytes: Bool { hasPages || self == .image || self == .word || self == .spreadsheet }
     }
 
     nonisolated static let spreadsheetExtensions = ["csv", "tsv", "xlsx", "xls", "xlsm", "xlsb", "ods"]
@@ -89,7 +89,9 @@ enum DocumentFileResolver {
         case "pdf": return .pdf
         case "pptx": return .presentation
         case "docx": return .word
-        default: return spreadsheetExtensions.contains(ext) ? .spreadsheet : .source
+        default:
+            if TranscriptImageKind.hasImageExtension(path) { return .image }
+            return spreadsheetExtensions.contains(ext) ? .spreadsheet : .source
         }
     }
 

@@ -311,6 +311,10 @@ final class TranscriptImageStore {
         guard let data = await data(for: source, repository: repository), !data.isEmpty else {
             return nil
         }
+        return await Self.decode(data, maxPixelSize: maxPixelSize)
+    }
+
+    static func decode(_ data: Data, maxPixelSize: Int = TranscriptImageTier.full.rawValue) async -> UIImage? {
         if TranscriptImageKind.isSVG(data) {
             let encodedURI = await Task.detached(priority: .userInitiated) {
                 "data:image/svg+xml;base64,\(data.base64EncodedString())"

@@ -26,7 +26,17 @@ struct DocumentReaderView: View {
         let text = file?.completeText
         let markup = kind.isMarkup ? text : nil
         Group {
-            if kind == .pdf {
+            if kind == .image {
+                FileBytesReader(sessionID: sessionID, path: reference.path, reloadVersion: reloadVersion, kind: "image", read: { file in
+                    guard let image = await TranscriptImageStore.decode(file.data) else {
+                        throw APIError.decoding("This file is not a readable image.")
+                    }
+                    return image
+                }) { image, _ in
+                    ZoomableImageScrollView(image: image)
+                }
+                .id(key)
+            } else if kind == .pdf {
                 PDFDocumentReaderView(sessionID: sessionID, path: reference.path, page: reference.page, reloadVersion: reloadVersion)
                     .id(key)
             } else if kind.readsOwnBytes {

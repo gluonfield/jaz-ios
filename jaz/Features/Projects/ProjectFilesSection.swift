@@ -424,6 +424,10 @@ struct ProjectFilesSection: View {
         defer { openingPath = nil }
         do {
             let data = try await projectStore.downloadFile(projectID: project.id, path: entry.path)
+            let isImage = entry.contentType?.lowercased().hasPrefix("image/") == true
+                || TranscriptImageKind.hasImageExtension(entry.name)
+                || TranscriptImageKind.hasSVGExtension(entry.name)
+            let image = isImage ? await TranscriptImageStore.decode(data) : nil
             let tempDir = FileManager.default.temporaryDirectory
                 .appending(path: "jaz-project-files", directoryHint: .isDirectory)
             try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -436,7 +440,8 @@ struct ProjectFilesSection: View {
                 name: entry.name,
                 contentType: entry.contentType,
                 data: data,
-                tempURL: tempURL
+                tempURL: tempURL,
+                uiImage: image
             )
         } catch {
             actionError = error.localizedDescription
@@ -450,6 +455,7 @@ private struct DownloadedProjectFile: Identifiable {
     let contentType: String?
     let data: Data
     let tempURL: URL
+    let uiImage: UIImage?
 
     var utf8Text: String? {
         guard data.count <= 2 * 1024 * 1024 else { return nil }
@@ -458,13 +464,6 @@ private struct DownloadedProjectFile: Identifiable {
             return nil
         }
         return String(data: data, encoding: .utf8)
-    }
-
-    var uiImage: UIImage? {
-        guard let contentType = contentType?.lowercased(), contentType.hasPrefix("image/") else {
-            return nil
-        }
-        return UIImage(data: data)
     }
 }
 
@@ -477,12 +476,7 @@ private struct ProjectFilePreviewSheet: View {
         NavigationStack {
             Group {
                 if let image = file.uiImage {
-                    ScrollView([.horizontal, .vertical]) {
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFit()
-                            .padding(16)
-                    }
+                    ZoomableImageScrollView(image: image)
                 } else if let text = file.utf8Text {
                     ScrollView {
                         Text(text)

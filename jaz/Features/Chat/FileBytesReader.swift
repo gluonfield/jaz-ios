@@ -15,7 +15,7 @@ struct FileBytesReader<Document, Content: View>: View {
     /// What the file is to the person: "PDF", "spreadsheet", "document".
     var kind: String
     /// Reads the downloaded file, and throws when it is not such a file.
-    var read: (SharedFile) throws -> Document
+    var read: @MainActor (SharedFile) async throws -> Document
     /// Draws the document. A drawing that finds the file unreadable only
     /// after it has started says why through its second argument.
     @ViewBuilder var content: (Document, @escaping (String) -> Void) -> Content
@@ -78,7 +78,9 @@ struct FileBytesReader<Document, Content: View>: View {
             let data = try await repository.sessionFileData(sessionID: sessionID, path: path)
             try Task.checkCancellation()
             let file = SharedFile(data: data, name: (path as NSString).lastPathComponent)
-            loaded = Loaded(document: try read(file), file: file)
+            let document = try await read(file)
+            try Task.checkCancellation()
+            loaded = Loaded(document: document, file: file)
         } catch {
             guard !Task.isCancelled else { return }
             self.error = error.localizedDescription

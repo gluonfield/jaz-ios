@@ -73,6 +73,26 @@ final class DocumentReaderTests: XCTestCase {
         attachPicture(of: window, named: "Markdown document · iPhone")
     }
 
+    func testImageLinkFromMarkdownOpensZoomableOriginalInsteadOfBinaryMetadata() async throws {
+        content = "[Full size](<plots/a%20%2B%20b.PNG>)"
+        try show(reference: FileReference(path: "/workspace/notes.md"))
+        let ready = await settle { self.visibleText.contains("Full size") }
+        XCTAssertTrue(ready)
+        try activateLink { $0.path.hasSuffix(".PNG") }
+        let opened = await settle { self.window?.descendants(of: ZoomingImageView.self).first != nil }
+        let request = try XCTUnwrap(requests.last)
+        let query = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems
+        XCTAssertEqual(query?.first { $0.name == "path" }?.value, "/workspace/plots/a + b.PNG")
+        XCTAssertEqual(query?.first { $0.name == "raw" }?.value, "1")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-token")
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertTrue(opened)
+        let view = try XCTUnwrap(window?.descendants(of: ZoomingImageView.self).first)
+        XCTAssertGreaterThan(view.contentSize.width, 0)
+        view.setZoomScale(2, animated: false)
+        XCTAssertEqual(view.zoomScale, 2)
+    }
+
     func testPDFDestinationDownloadsAuthenticatedBytesAndRendersNativePages() async throws {
         rawFileData = pdfData()
         let path = "/workspace/Field notes/Review.PDF"
