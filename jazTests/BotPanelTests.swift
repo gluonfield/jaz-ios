@@ -178,6 +178,30 @@ final class BotPanelTests: XCTestCase {
         XCTAssertEqual(panel.threads?.threads.last?.id, "worker-3")
     }
 
+    func testFreeTextReplacesASingleChoiceButAddsToMultipleSelections() throws {
+        let single = ACPQuestion(id: "period", question: "When?")
+        let multiple = ACPQuestion(id: "region", question: "Where?", multiSelect: true)
+        let form = ACPPermission(id: "ask-1", questions: [single, multiple])
+        var answers = QuestionAnswers()
+        answers.pick("This week", for: single)
+        answers[text: single] = "   "
+        answers.pick("Europe", for: multiple)
+        XCTAssertNil(answers.response(to: form))
+        answers[text: single] = " Next week "
+        answers.pick("Asia", for: multiple)
+        answers.pick("Europe", for: multiple)
+        answers[text: multiple] = " Africa "
+        let first = try XCTUnwrap(answers.response(to: form)?.answers)
+        XCTAssertEqual(first["period"]?.answers, ["Next week"])
+        XCTAssertEqual(first["region"]?.answers, ["Asia", "Africa"])
+
+        answers.pick("Today", for: single)
+        answers[text: multiple] = "Asia"
+        let changed = try XCTUnwrap(answers.response(to: form)?.answers)
+        XCTAssertEqual(changed["period"]?.answers, ["Today"])
+        XCTAssertEqual(changed["region"]?.answers, ["Asia"])
+    }
+
     func testCloudBotQuestionUsesItsOwnerAndStructuredAnswers() async throws {
         let repo = CloudSessionRepository(client: APIClient(baseURL: "https://cloud.invalid", token: "test", session: transport))
         let page = try await repo.botThreads(botID: "bot-1", limit: 50)
