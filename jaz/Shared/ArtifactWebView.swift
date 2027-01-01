@@ -102,9 +102,6 @@ struct ArtifactWebView: UIViewRepresentable {
             hostScript: appBridge?.script ?? ""
         )
         if coordinator.loaded != page {
-            if coordinator.loaded != nil {
-                error = nil
-            }
             coordinator.load(page, with: live, viewState: viewState)
         }
         coordinator.follow(live)
@@ -252,6 +249,10 @@ struct ArtifactWebView: UIViewRepresentable {
             windowFeatures: WKWindowFeatures
         ) -> WKWebView? {
             nil
+        }
+
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            if error != nil { error = nil }
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
