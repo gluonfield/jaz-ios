@@ -24,6 +24,7 @@ nonisolated struct ProjectedImage: Codable, Hashable, Sendable {
             return (path as NSString).lastPathComponent
         }
         if let url = url?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !TranscriptImageSource.isDataURI(url),
            let parsed = URL(string: url),
            !parsed.lastPathComponent.isEmpty,
            parsed.lastPathComponent != "/" {
@@ -33,24 +34,22 @@ nonisolated struct ProjectedImage: Codable, Hashable, Sendable {
     }
 
     func transcriptImageSource(sessionID: String?) -> TranscriptImageSource? {
-        if let base64 = base64?.trimmingCharacters(in: .whitespacesAndNewlines), !base64.isEmpty {
-            let mime = mediaType?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let resolvedMime = (mime?.isEmpty == false ? mime : nil) ?? "image/png"
+        if let base64 = base64?.trimmed.nilIfEmpty {
+            let resolvedMime = mediaType?.trimmed.nilIfEmpty ?? "image/png"
             return .dataURI("data:\(resolvedMime);base64,\(base64)")
         }
-        if let rawURL = url?.trimmingCharacters(in: .whitespacesAndNewlines), !rawURL.isEmpty {
-            if rawURL.lowercased().hasPrefix("data:") {
-                return .dataURI(rawURL)
-            }
-            if let parsed = TranscriptImageSource.imageURL(rawURL) {
-                return .webImage(parsed, sessionID: sessionID)
-            }
+        let address = url?.trimmed.nilIfEmpty
+        if let address {
+            if TranscriptImageSource.isDataURI(address) { return .dataURI(address) }
+            if let web = TranscriptImageSource.imageURL(address) { return .webImage(web, sessionID: sessionID) }
         }
-        if let path = path?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
-            if let url = TranscriptImageSource.imageURL(path) { return .webImage(url, sessionID: sessionID) }
-            if let sessionID, !sessionID.isEmpty {
-                return .sessionFile(sessionID: sessionID, path: path)
-            }
+        if let path = path?.trimmed.nilIfEmpty {
+            if let web = TranscriptImageSource.imageURL(path) { return .webImage(web, sessionID: sessionID) }
+            if let sessionID = sessionID?.nilIfEmpty { return .sessionFile(sessionID: sessionID, path: path) }
+        }
+        if let sessionID = sessionID?.nilIfEmpty, let address,
+           let file = TranscriptImageSource.imageFileReference(address) {
+            return .sessionFile(sessionID: sessionID, path: file.path)
         }
         return nil
     }

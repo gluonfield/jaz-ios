@@ -47,6 +47,18 @@ final class InlineImageLoadingTests: XCTestCase {
         XCTAssertEqual(MarkdownBlockParser.parse(code).map(\.kind), [.prose(code)])
     }
 
+    func testImageParsingSharesLinkBoundariesWithFileDetection() {
+        let code = #"``example ` ![literal](/tmp/a.png)``"#
+        let link = #"[file](/tmp/a(2).png)"#
+        let text = code + " " + link + #" ![a\]b](<plots/a (2).png>)"#
+        XCTAssertEqual(FileReferenceParser.markdownLinkifyFileReferences(in: text), text)
+        XCTAssertEqual(MarkdownBlockParser.parse(text).map(\.kind), [
+            .prose(code + " " + link), .image(alt: #"a\]b"#, source: "plots/a (2).png", title: nil)
+        ])
+        XCTAssertEqual(MarkdownBlockParser.parse("A stray ` then ![](plot.jpg)").last?.kind,
+                       .image(alt: "", source: "plot.jpg", title: nil))
+    }
+
     func testTapBackendMarkdownImageReusesAuthenticatedBytesInViewer() async throws {
         defer { AccessibilityAutomation.restore() }
         let png = makePNG(color: .orange, size: CGSize(width: 320, height: 180))
@@ -119,6 +131,25 @@ final class InlineImageLoadingTests: XCTestCase {
         let refreshed = await store.image(for: source, tier: .inline, repository: connection.repository)
         XCTAssertNotNil(refreshed)
         XCTAssertEqual(requests.count, 2)
+    }
+
+    func testProjectedFileURLAndPlainPathDecodeExactlyOnce() async throws {
+        let png = makePNG(color: .blue, size: CGSize(width: 40, height: 20))
+        var paths: [String] = []
+        StubBackendURLProtocol.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            paths.append(try XCTUnwrap(items?.first { $0.name == "path" }?.value))
+            return (200, png)
+        }
+        let file = ProjectedImage(url: "file:///workspace/plot%20%2520.png")
+        let raw = ProjectedImage(path: "/workspace/plot %20.png")
+        for projected in [file, raw] {
+            let source = try XCTUnwrap(projected.transcriptImageSource(sessionID: "s1"))
+            let image = await store.image(for: source, tier: .full, repository: connection.repository)
+            XCTAssertNotNil(image)
+        }
+        XCTAssertEqual(paths, ["/workspace/plot %20.png"])
     }
 
     func testLoadingStateRendersNativeProgressIndicatorAndTransitionsToImage() async throws {
@@ -528,6 +559,16 @@ final class InlineImageLoadingTests: XCTestCase {
             repository: nil
         )
         XCTAssertNotNil(inlineDataImage, "Raster data:image/... URIs must decode without network")
+    }
+
+    func testProjectedSVGDataURIUsesTheImageDecoderWithoutALinkOrConnection() async throws {
+        let markup = #"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20"/></svg>"#
+        let image = ProjectedImage(url: "data:image/svg+xml;base64," + Data(markup.utf8).base64EncodedString())
+        XCTAssertEqual(image.displayName, "Image")
+        let source = try XCTUnwrap(image.transcriptImageSource(sessionID: nil))
+        let decoded = await store.image(for: source, tier: .thumbnail, repository: nil)
+        let size = try XCTUnwrap(decoded?.size)
+        XCTAssertEqual(size.width, 2 * size.height, accuracy: 1)
     }
 
     func testSVGDetectionRejectsBinaryRasterWithSVGMetadataAndAcceptsValidSVG() {

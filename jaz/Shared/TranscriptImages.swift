@@ -32,15 +32,34 @@ nonisolated enum TranscriptImageSource: Hashable, Sendable {
         }
     }
 
+    static func isDataURI(_ value: String) -> Bool {
+        value.range(of: "data:", options: [.anchored, .caseInsensitive]) != nil
+    }
+
     /// Keep the encoded path and query intact until the repository can
     /// resolve a backend-relative image against the active connection.
     static func imageURL(_ value: String) -> URL? {
         if value.hasPrefix("//") { return URL(string: "https:" + value) }
         if value.hasPrefix("/v1/") { return URL(string: value) }
         if value.hasPrefix("v1/") { return URL(string: "/" + value) }
-        guard let url = URL(string: value), let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https" else { return nil }
+        guard !isDataURI(value), let url = URL(string: value),
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https"
+        else { return nil }
         return url
+    }
+
+    /// A file destination in Markdown or the projected image URL. Plain
+    /// workspace paths in the separate path field are already decoded.
+    static func imageFileReference(_ value: String) -> FileReference? {
+        guard !isDataURI(value), !value.hasPrefix("//") else { return nil }
+        if let scheme = URLComponents(string: value)?.scheme {
+            return scheme.lowercased() == "file" ? FileReferenceParser.parse(value) : nil
+        }
+        guard value.contains("/") || TranscriptImageKind.hasImageExtension(value) || TranscriptImageKind.hasSVGExtension(value),
+              var reference = FileReferenceParser.parseLoose(value)
+        else { return nil }
+        reference.path = reference.path.removingPercentEncoding ?? reference.path
+        return reference
     }
 
     var sessionFileSessionID: String? {
@@ -69,6 +88,7 @@ struct TranscriptViewerImage: Identifiable {
     var source: TranscriptImageSource
     var name: String
     var size: Int?
+    var uploadID: String?
 
     var id: String { source.key }
 }
@@ -322,7 +342,7 @@ final class TranscriptImageStore {
     }
 
     nonisolated static func decodeDataURI(_ uri: String) -> Data? {
-        guard uri.lowercased().hasPrefix("data:"),
+        guard TranscriptImageSource.isDataURI(uri),
               let comma = uri.firstIndex(of: ",")
         else { return nil }
         let header = uri[uri.index(uri.startIndex, offsetBy: 5)..<comma].lowercased()

@@ -16,7 +16,7 @@ nonisolated struct MessageAttachmentItem: Identifiable, Hashable, Sendable {
     }
 
     func imageSource(sessionID: String) -> TranscriptImageSource {
-        .attachment(sessionID: sessionID, attachmentID: id, uri: uri ?? serverPath)
+        .attachment(sessionID: sessionID, attachmentID: id, uri: uri?.nilIfEmpty ?? serverPath)
     }
 
     var detail: String {
@@ -147,47 +147,19 @@ private struct MessageAttachmentsView: View {
     var onOpenFileReference: (FileReference) -> Void
     var onOpenWebURL: (URL) -> Void
 
-    @State private var viewerSelection: ImageViewerSelection?
-
     var body: some View {
-        let images = attachments.filter { $0.isImage && sessionID != nil }
-        let files = attachments.filter { !($0.isImage && sessionID != nil) }
+        let files = attachments.filter { sessionID == nil || !$0.isImage }
         VStack(alignment: .trailing, spacing: 6) {
-            if !images.isEmpty, let sessionID {
-                let side: CGFloat = images.count == 1 ? 180 : 104
-                FlowLayout(spacing: 6, horizontalAlignment: .trailing) {
-                    ForEach(images) { item in
-                        Button {
-                            viewerSelection = ImageViewerSelection(id: item.imageSource(sessionID: sessionID).key)
-                        } label: {
-                            TranscriptImageTile(
-                                source: item.imageSource(sessionID: sessionID),
-                                side: side
-                            )
-                                .opacity(item.uploading ? 0.55 : 1)
-                                .overlay {
-                                    if item.uploading {
-                                        SentUploadProgress(uploadID: item.id)
-                                    }
-                                }
-                        }
-                        .buttonStyle(PressableButtonStyle())
-                        .accessibilityLabel("Image, \(item.name)")
-                        .accessibilityHint("Opens the image")
-                    }
-                }
-                .fullScreenCover(item: $viewerSelection) { selection in
-                    TranscriptImageViewer(
-                        images: images.map {
-                            TranscriptViewerImage(
-                                source: $0.imageSource(sessionID: sessionID),
-                                name: $0.name,
-                                size: $0.size
-                            )
-                        },
-                        selection: selection.id
+            if let sessionID {
+                let images = attachments.filter(\.isImage).map { item in
+                    TranscriptViewerImage(
+                        source: item.imageSource(sessionID: sessionID),
+                        name: item.name,
+                        size: item.size,
+                        uploadID: item.uploading ? item.id : nil
                     )
                 }
+                TranscriptImageGrid(images: images, side: images.count == 1 ? 180 : 104, alignment: .trailing)
             }
             if !files.isEmpty {
                 FlowLayout(spacing: 6, horizontalAlignment: .trailing) {
@@ -207,52 +179,54 @@ private struct MessageAttachmentsView: View {
             }
         }
     }
-
 }
 
-private struct ImageViewerSelection: Identifiable {
-    var id: String
-}
-
-/// Renders projected multimodal images (inline base64, web URLs, or session files)
-/// from Cloud/Local messages and `acp_image` events with tap-to-zoom parity.
+/// Projected multimodal images and acp_image events use the same grid and
+/// full-screen viewer as message attachments.
 struct ProjectedImagesView: View {
     var images: [ProjectedImage]
     var sessionID: String?
     var alignment: FlowLayoutHorizontalAlignment = .leading
 
-    @State private var viewerSelection: ImageViewerSelection?
-
-    private var resolved: [(source: TranscriptImageSource, name: String)] {
-        images.compactMap { image in
-            guard let source = image.transcriptImageSource(sessionID: sessionID) else { return nil }
-            return (source, image.displayName)
+    var body: some View {
+        let items = images.compactMap { image in
+            image.transcriptImageSource(sessionID: sessionID).map {
+                TranscriptViewerImage(source: $0, name: image.displayName)
+            }
         }
+        TranscriptImageGrid(images: items, side: items.count == 1 ? 200 : 112, alignment: alignment)
     }
+}
+
+private struct TranscriptImageGrid: View {
+    var images: [TranscriptViewerImage]
+    var side: CGFloat
+    var alignment: FlowLayoutHorizontalAlignment
+
+    @State private var selection: TranscriptViewerImage?
 
     var body: some View {
-        let items = resolved
-        if !items.isEmpty {
-            let side: CGFloat = items.count == 1 ? 200 : 112
+        if !images.isEmpty {
             FlowLayout(spacing: 6, horizontalAlignment: alignment) {
-                ForEach(items, id: \.source.key) { item in
+                ForEach(images) { item in
                     Button {
-                        viewerSelection = ImageViewerSelection(id: item.source.key)
+                        selection = item
                     } label: {
                         TranscriptImageTile(source: item.source, side: side)
+                            .opacity(item.uploadID == nil ? 1 : 0.55)
+                            .overlay {
+                                if let uploadID = item.uploadID {
+                                    SentUploadProgress(uploadID: uploadID)
+                                }
+                            }
                     }
                     .buttonStyle(PressableButtonStyle())
                     .accessibilityLabel("Image, \(item.name)")
                     .accessibilityHint("Opens the image")
                 }
             }
-            .fullScreenCover(item: $viewerSelection) { selection in
-                TranscriptImageViewer(
-                    images: items.map {
-                        TranscriptViewerImage(source: $0.source, name: $0.name, size: nil)
-                    },
-                    selection: selection.id
-                )
+            .fullScreenCover(item: $selection) { item in
+                TranscriptImageViewer(images: images, selection: item.id)
             }
         }
     }
@@ -265,7 +239,7 @@ struct TranscriptImageViewer: View {
     var store: TranscriptImageStore = .shared
 
     @Environment(\.dismiss) private var dismiss
-    @State private var loaded: [String: UIImage] = [:]
+    @State private var shareImage: (id: String, image: UIImage)?
     @State private var dragOffset: CGFloat = 0
     @State private var zoomed = false
 
@@ -282,7 +256,7 @@ struct TranscriptImageViewer: View {
                         source: item.source,
                         selected: item.id == selection,
                         store: store,
-                        onLoad: { loaded[item.id] = $0 },
+                        onLoad: { shareImage = (item.id, $0) },
                         onZoomChange: { isZoomed in
                             if item.id == selection {
                                 zoomed = isZoomed
@@ -331,7 +305,8 @@ struct TranscriptImageViewer: View {
                 }
                 .accessibilityLabel("Close")
                 Spacer(minLength: 0)
-                if let current, let image = loaded[current.id] {
+                if let current, let shareImage, shareImage.id == current.id {
+                    let image = shareImage.image
                     ShareLink(
                         item: Image(uiImage: image),
                         preview: SharePreview(current.name, image: Image(uiImage: image))
@@ -382,7 +357,9 @@ private struct ZoomableTranscriptImage: View {
             switch phase {
             case let .loaded(image):
                 ZoomableImageScrollView(image: image, selected: selected, onZoomChange: onZoomChange)
-                    .onChange(of: ObjectIdentifier(image), initial: true) { onLoad(image) }
+                    .onChange(of: selected ? ObjectIdentifier(image) : nil, initial: true) {
+                        if selected { onLoad(image) }
+                    }
             case .failed:
                 Button(action: retry) {
                     VStack(spacing: 10) {

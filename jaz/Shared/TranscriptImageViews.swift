@@ -27,7 +27,7 @@ struct TranscriptImageLoader<Content: View>: View {
     init(
         source: TranscriptImageSource,
         tier: TranscriptImageTier = .thumbnail,
-        store: TranscriptImageStore = .shared,
+        store: TranscriptImageStore,
         @ViewBuilder content: @escaping (TranscriptImagePhase, @escaping () -> Void) -> Content
     ) {
         self.source = source
@@ -185,7 +185,7 @@ struct TranscriptImageTile: View {
     }
 
     private var content: some View {
-        TranscriptImageLoader(source: source) { phase, _ in
+        TranscriptImageLoader(source: source, store: .shared) { phase, _ in
             switch phase {
             case let .loaded(image):
                 Image(uiImage: image)

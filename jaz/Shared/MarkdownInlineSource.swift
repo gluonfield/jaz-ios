@@ -124,3 +124,142 @@ nonisolated struct MarkdownInlineRequest: Equatable, Sendable {
         return rows
     }
 }
+
+nonisolated extension MarkdownInlineSource {
+    nonisolated struct Link {
+        let text: Substring
+        let label: Substring
+        let destination: Substring
+    }
+
+    /// Skip over complete links and code spans when looking for file paths
+    /// or images in the surrounding prose.
+    static func scan(_ source: String, onCode: (Substring) -> Void = { _ in }, onLink: (Link) -> Void) {
+        var cursor = source.startIndex
+        while cursor < source.endIndex, !Task.isCancelled {
+            switch source[cursor] {
+            case "\\":
+                cursor = source.index(cursor, offsetBy: 2, limitedBy: source.endIndex) ?? source.endIndex
+            case "`":
+                let ticks = source[cursor...].prefix { $0 == "`" }
+                if let end = codeEnd(in: source[ticks.endIndex...], ticks: ticks.count) {
+                    onCode(source[cursor..<end])
+                    cursor = end
+                } else {
+                    cursor = ticks.endIndex
+                }
+            case "!", "[":
+                if let link = link(in: source, at: cursor) {
+                    onLink(link)
+                    cursor = link.text.endIndex
+                } else {
+                    cursor = source.index(after: cursor)
+                }
+            default:
+                cursor = source.index(after: cursor)
+            }
+        }
+    }
+
+    private static func codeEnd(in text: Substring, ticks: Int) -> String.Index? {
+        var remaining = text
+        while let start = remaining.firstIndex(of: "`"), !Task.isCancelled {
+            let run = remaining[start...].prefix { $0 == "`" }
+            if run.count == ticks { return run.endIndex }
+            remaining = remaining[run.endIndex...]
+        }
+        return nil
+    }
+
+    private static func link(in source: String, at start: String.Index) -> Link? {
+        var labelStart = start
+
+        if source[start] == "!" {
+            let next = source.index(after: start)
+            guard next < source.endIndex, source[next] == "[" else { return nil }
+            labelStart = next
+        } else {
+            guard source[start] == "[" else { return nil }
+        }
+
+        guard let labelEnd = closingBracket(in: source, from: source.index(after: labelStart)) else {
+            return nil
+        }
+        let openDestination = source.index(after: labelEnd)
+        guard openDestination < source.endIndex, source[openDestination] == "(" else {
+            return nil
+        }
+        let destinationStart = source.index(after: openDestination)
+        guard let end = closingParenthesis(in: source, from: destinationStart) else { return nil }
+        return Link(
+            text: source[start...end],
+            label: source[source.index(after: labelStart)..<labelEnd],
+            destination: source[destinationStart..<end]
+        )
+    }
+
+    private static func closingBracket(in source: String, from start: String.Index) -> String.Index? {
+        var cursor = start
+        var escaped = false
+        while cursor < source.endIndex, !Task.isCancelled {
+            let character = source[cursor]
+            defer { cursor = source.index(after: cursor) }
+
+            if escaped {
+                escaped = false
+                continue
+            }
+            if character == "\\" {
+                escaped = true
+                continue
+            }
+            if character.isNewline || character == "[" { return nil }
+            if character == "]" { return cursor }
+        }
+        return nil
+    }
+
+    private static func closingParenthesis(in source: String, from start: String.Index) -> String.Index? {
+        var cursor = start
+        var escaped = false
+        var angleDestination = false
+        var nestedParentheses = 0
+
+        while cursor < source.endIndex, !Task.isCancelled {
+            let character = source[cursor]
+            defer { cursor = source.index(after: cursor) }
+
+            if escaped {
+                escaped = false
+                continue
+            }
+            if character == "\\" {
+                escaped = true
+                continue
+            }
+            if character == "\n" { return nil }
+
+            if character == "<", nestedParentheses == 0 {
+                angleDestination = true
+                continue
+            }
+            if character == ">", angleDestination {
+                angleDestination = false
+                continue
+            }
+            guard !angleDestination else { continue }
+
+            if character == "(" {
+                nestedParentheses += 1
+                continue
+            }
+            if character == ")" {
+                if nestedParentheses == 0 {
+                    return cursor
+                }
+                nestedParentheses -= 1
+            }
+        }
+        return nil
+    }
+}

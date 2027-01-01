@@ -295,11 +295,17 @@ nonisolated enum MarkdownBlockParser {
                 if !trimmed.isEmpty { append(.prose(displayText(trimmed))) }
             }
             var start = value.startIndex
-            for range in imageRanges(in: value) {
-                guard let image = parseImage(String(value[range])) else { continue }
-                prose(value[start..<range.lowerBound])
-                append(.image(alt: displayText(image.alt), source: image.source, title: image.title.map(displayText)))
-                start = range.upperBound
+            MarkdownInlineSource.scan(value) { link in
+                guard link.text.first == "!" else { return }
+                let image = parseImageDestination(String(link.destination).trimmed)
+                guard !image.source.isEmpty else { return }
+                prose(value[start..<link.text.startIndex])
+                append(.image(
+                    alt: displayText(String(link.label).trimmed),
+                    source: image.source,
+                    title: image.title.map(displayText)
+                ))
+                start = link.text.endIndex
             }
             prose(value[start...])
         }
@@ -642,53 +648,6 @@ nonisolated enum MarkdownBlockParser {
         }
 
         return output
-    }
-
-    /// Leave escaped examples, inline code and ordinary link destinations alone.
-    private static func imageRanges(in text: String) -> [Range<String.Index>] {
-        var ranges: [Range<String.Index>] = []
-        var cursor = text.startIndex
-        var codeTicks = 0
-        while cursor < text.endIndex, !Task.isCancelled {
-            let character = text[cursor]
-            if character == "`" {
-                let ticks = text[cursor...].prefix { $0 == "`" }.count
-                if codeTicks == 0 { codeTicks = ticks }
-                else if ticks == codeTicks { codeTicks = 0 }
-                cursor = text.index(cursor, offsetBy: ticks)
-            } else if codeTicks == 0 && character == "\\" {
-                cursor = text.index(cursor, offsetBy: 2, limitedBy: text.endIndex) ?? text.endIndex
-            } else if codeTicks == 0, let end = FileReferenceParser.markdownLinkEnd(in: text, at: cursor) {
-                if character == "!" { ranges.append(cursor..<end) }
-                cursor = end
-            } else {
-                cursor = text.index(after: cursor)
-            }
-        }
-        return ranges
-    }
-
-    private static func parseImage(_ line: String) -> (alt: String, source: String, title: String?)? {
-        guard line.hasPrefix("!["),
-              let closeAlt = line.firstIndex(of: "]")
-        else { return nil }
-
-        let openDestination = line.index(after: closeAlt)
-        guard openDestination < line.endIndex,
-              line[openDestination] == "(",
-              line.last == ")"
-        else { return nil }
-
-        let altStart = line.index(line.startIndex, offsetBy: 2)
-        let alt = String(line[altStart..<closeAlt]).trimmed
-        let destinationStart = line.index(after: openDestination)
-        let destinationEnd = line.index(before: line.endIndex)
-        let destination = String(line[destinationStart..<destinationEnd]).trimmed
-        guard !destination.isEmpty else { return nil }
-
-        let parsed = parseImageDestination(destination)
-        guard !parsed.source.isEmpty else { return nil }
-        return (alt, parsed.source, parsed.title)
     }
 
     private static func parseImageDestination(_ value: String) -> (source: String, title: String?) {

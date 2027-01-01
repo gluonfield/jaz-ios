@@ -37,23 +37,8 @@ struct MarkdownImageBlock: View {
     }
 
     private var fileReference: FileReference? {
-        let trimmed = trimmedSource
         guard previewURL == nil,
-              !trimmed.isEmpty,
-              !trimmed.lowercased().hasPrefix("data:")
-        else { return nil }
-        let relative = !trimmed.contains("://") &&
-            (trimmed.contains("/") || TranscriptImageKind.hasImageExtension(trimmed) || TranscriptImageKind.hasSVGExtension(trimmed))
-        guard trimmed.hasPrefix("/") ||
-            trimmed.lowercased().hasPrefix("file://") ||
-            relative
-        else { return nil }
-        guard var reference = FileReferenceParser.parseLoose(trimmed) else { return nil }
-        // Markdown image destinations are URL-escaped (`my%20plot.png`);
-        // `file://` URLs were already decoded by the parser.
-        if !trimmed.lowercased().hasPrefix("file://") {
-            reference.path = reference.path.removingPercentEncoding ?? reference.path
-        }
+              let reference = TranscriptImageSource.imageFileReference(trimmedSource) else { return nil }
         if let documentPath {
             return DocumentFileResolver.resolve(reference, relativeTo: documentPath)
         }
@@ -64,8 +49,7 @@ struct MarkdownImageBlock: View {
     /// so every inline image shares caching, downsampling and in-flight coalescing.
     private var storedSource: TranscriptImageSource? {
         let trimmed = trimmedSource
-        let lower = trimmed.lowercased()
-        if lower.hasPrefix("data:image/") {
+        if trimmed.range(of: "data:image/", options: [.anchored, .caseInsensitive]) != nil {
             return .dataURI(trimmed)
         }
         if let previewURL {

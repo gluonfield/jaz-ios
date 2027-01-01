@@ -69,48 +69,14 @@ nonisolated enum FileReferenceParser {
     static func markdownLinkifyFileReferences(in source: String) -> String {
         guard source.contains("/") else { return source }
         var output = ""
-        var plain = ""
-        var inInlineCode = false
-        var cursor = source.startIndex
-
-        func flushPlain() {
-            guard !plain.isEmpty else { return }
-            output += linkifyPlainSegment(plain)
-            plain = ""
+        var start = source.startIndex
+        func preserve(_ text: Substring) {
+            output += linkifyPlainSegment(String(source[start..<text.startIndex]))
+            output += text
+            start = text.endIndex
         }
-
-        while cursor < source.endIndex, !Task.isCancelled {
-            if !inInlineCode, let linkEnd = markdownLinkEnd(in: source, at: cursor) {
-                flushPlain()
-                output += String(source[cursor..<linkEnd])
-                cursor = linkEnd
-                continue
-            }
-
-            let character = source[cursor]
-            if character == "`" {
-                if inInlineCode {
-                    output.append(character)
-                    inInlineCode = false
-                } else {
-                    flushPlain()
-                    output.append(character)
-                    inInlineCode = true
-                }
-                cursor = source.index(after: cursor)
-                continue
-            }
-
-            if inInlineCode {
-                output.append(character)
-            } else {
-                plain.append(character)
-            }
-            cursor = source.index(after: cursor)
-        }
-
-        flushPlain()
-        return output
+        MarkdownInlineSource.scan(source, onCode: preserve) { preserve($0.text) }
+        return output + linkifyPlainSegment(String(source[start...]))
     }
 
     static func url(for reference: FileReference) -> URL? {
@@ -216,92 +182,6 @@ nonisolated enum FileReferenceParser {
 
         output += String(value[lastIndex..<value.endIndex])
         return output
-    }
-
-    static func markdownLinkEnd(in source: String, at start: String.Index) -> String.Index? {
-        var labelStart = start
-
-        if source[start] == "!" {
-            let next = source.index(after: start)
-            guard next < source.endIndex, source[next] == "[" else { return nil }
-            labelStart = next
-        } else {
-            guard source[start] == "[" else { return nil }
-        }
-
-        guard let labelEnd = closingBracket(in: source, from: source.index(after: labelStart)) else {
-            return nil
-        }
-        let openDestination = source.index(after: labelEnd)
-        guard openDestination < source.endIndex, source[openDestination] == "(" else {
-            return nil
-        }
-        return closingParenthesis(in: source, from: source.index(after: openDestination))
-    }
-
-    private static func closingBracket(in source: String, from start: String.Index) -> String.Index? {
-        var cursor = start
-        var escaped = false
-        while cursor < source.endIndex, !Task.isCancelled {
-            let character = source[cursor]
-            defer { cursor = source.index(after: cursor) }
-
-            if escaped {
-                escaped = false
-                continue
-            }
-            if character == "\\" {
-                escaped = true
-                continue
-            }
-            if character.isNewline || character == "[" { return nil }
-            if character == "]" { return cursor }
-        }
-        return nil
-    }
-
-    private static func closingParenthesis(in source: String, from start: String.Index) -> String.Index? {
-        var cursor = start
-        var escaped = false
-        var angleDestination = false
-        var nestedParentheses = 0
-
-        while cursor < source.endIndex, !Task.isCancelled {
-            let character = source[cursor]
-            defer { cursor = source.index(after: cursor) }
-
-            if escaped {
-                escaped = false
-                continue
-            }
-            if character == "\\" {
-                escaped = true
-                continue
-            }
-            if character == "\n" { return nil }
-
-            if character == "<", nestedParentheses == 0 {
-                angleDestination = true
-                continue
-            }
-            if character == ">", angleDestination {
-                angleDestination = false
-                continue
-            }
-            guard !angleDestination else { continue }
-
-            if character == "(" {
-                nestedParentheses += 1
-                continue
-            }
-            if character == ")" {
-                if nestedParentheses == 0 {
-                    return source.index(after: cursor)
-                }
-                nestedParentheses -= 1
-            }
-        }
-        return nil
     }
 
     private static func splitLineSuffix(from value: String) -> (path: String, line: Int?) {
