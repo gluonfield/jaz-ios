@@ -1,13 +1,8 @@
 import SwiftUI
 
-/// Where the bot panel leads: all its activity, a routine, an identity file,
-/// or a message between bots shown in full.
 enum BotPanelDestination: Hashable {
-    case task(Int)
-    case activity
     case routine(String)
     case file(BotFileName)
-    case message(BotActivityItem)
 }
 
 /// The views that fly between a bot's chat bar and its panel as the panel's
@@ -17,9 +12,8 @@ nonisolated enum BotDetailsHero {
     static let name = "name"
 }
 
-/// A bot's panel, one page as a contact's: its face and name, then what it
-/// runs now, its routines and what it did lately, then who it is and the
-/// agent it runs on. A group's: its face, name and members.
+/// The contact header stays in place as the person moves between lists.
+/// Group chats have only their members and group settings.
 struct BotDetailsView: View {
     let botID: String
     var focusesName = false
@@ -39,7 +33,7 @@ struct BotDetailsView: View {
     @State private var name = ""
     /// The name last sent, so closing while the field lets go sends it once.
     @State private var sentName = ""
-    @State private var path: [BotPanelDestination] = []
+    @State private var tab = BotPanel.Tab.tasks
     @State private var editingFace = false
     @State private var pendingAgent: String?
     @State private var confirmingDelete = false
@@ -53,12 +47,8 @@ struct BotDetailsView: View {
         bots.panel(botID)
     }
 
-    private var connectedThreadSessions: [JazSession] {
-        sessionStore.sessions + sessionStore.archivedSessions + (bots.sideChats[botID] ?? [])
-    }
-
     var body: some View {
-        NavigationStack(path: $path) {
+        NavigationStack {
             Group {
                 if let bot {
                     form(bot)
@@ -81,21 +71,10 @@ struct BotDetailsView: View {
             .navigationDestination(for: BotPanelDestination.self) { destination in
                 if let bot {
                     switch destination {
-                    case let .task(id):
-                        BotTaskPage(
-                            panel: panel,
-                            taskID: id,
-                            sessions: connectedThreadSessions,
-                            onOpenThread: openThread
-                        )
-                    case .activity:
-                        BotActivityPage(panel: panel, onOpenThread: openThread)
                     case let .routine(id):
                         BotRoutineDetailView(bot: bot, panel: panel, routineID: id, onOpenThread: openThread)
                     case let .file(name):
                         BotFileEditorView(bot: bot, panel: panel, name: name)
-                    case let .message(item):
-                        BotMessageView(item: item)
                     }
                 }
             }
@@ -106,6 +85,7 @@ struct BotDetailsView: View {
             name = bot?.name ?? ""
             sentName = name
             if focusesName && canWrite {
+                tab = .identity
                 nameFocused = true
             }
         }
@@ -126,27 +106,73 @@ struct BotDetailsView: View {
         }
         // However the panel closes, a new name is kept.
         .onDisappear(perform: saveName)
-        // A group's panel lists its members, which the bot list carries.
-        .task(id: panel.isBusy) {
+        .task(id: tab) {
             guard bot?.isGroup == false else { return }
-            await panel.keepLoaded(every: panel.isBusy ? 3 : 15)
-        }
-        .task {
-            guard bot?.isGroup == false else { return }
-            await panel.loadFiles()
+            await panel.keepLoaded(tab)
         }
     }
 
-    /// A side chat opens as its thread, in place of the bot.
     private func openThread(_ id: String) {
         saveName()
         dismiss()
         navigation.selectSession(id)
     }
 
-    /// How many done or stopped tasks the panel lists before its Activity
-    /// page takes over.
-    private static let finishedTasksShown = 3
+    @ViewBuilder
+    private func details(_ bot: Bot) -> some View {
+        switch tab {
+        case .tasks:
+            if let page = panel.threads {
+                BotTaskSections(panel: panel, page: page, onOpenThread: openThread)
+                if page.more == true && panel.errors[tab]?.older != true { olderButton("Load older threads") }
+            } else if panel.errors[tab] == nil {
+                loading
+            }
+        case .artifacts:
+            if let page = panel.artifacts {
+                BotArtifactsView(botID: botID, items: page.items)
+                if page.next != nil && panel.errors[tab]?.older != true { olderButton("Load older artifacts") }
+            } else if panel.errors[tab] == nil {
+                loading
+            }
+        case .routines:
+            if let routines = panel.routines {
+                BotRoutinesSection(bot: bot, routines: routines)
+            } else if panel.errors[tab] == nil {
+                loading
+            }
+        case .identity:
+            BotIdentitySection(panel: panel)
+            agentSection(bot)
+            if canWrite && !bot.isMain { deleteSection(bot) }
+        }
+        if let error = panel.errors[tab] {
+            ErrorNotice(
+                message: error.message,
+                action: ErrorNoticeAction(label: "Try again", icon: .rotateCw) {
+                    Task { [tab] in await panel.load(tab, older: error.older) }
+                }
+            )
+            .listRowBackground(Color.clear)
+        }
+    }
+
+    private var loading: some View {
+        ProgressView()
+            .frame(maxWidth: .infinity)
+            .listRowBackground(Color.clear)
+    }
+
+    private func olderButton(_ title: String) -> some View {
+        Button(title) {
+            Task { [tab] in await panel.load(tab, older: true) }
+        }
+        .disabled(panel.loadingOlder.contains(tab))
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .listRowBackground(Color.clear)
+    }
 
     private func form(_ bot: Bot) -> some View {
         List {
@@ -157,25 +183,7 @@ struct BotDetailsView: View {
                     deleteSection(bot)
                 }
             } else {
-                if let activity = panel.activity {
-                    BotTaskSections(tasks: activity.tasks, finishedLimit: Self.finishedTasksShown)
-                    BotNowSection(items: activity.events, onOpenThread: openThread)
-                } else {
-                    BotPanelLoading(panel: panel)
-                }
-                if let routines = panel.routines {
-                    BotRoutinesSection(bot: bot, routines: routines)
-                } else if panel.activity != nil {
-                    BotPanelLoading(panel: panel)
-                }
-                if let activity = panel.activity {
-                    BotRecentActivitySection(items: activity.events, onOpenThread: openThread)
-                }
-                BotIdentitySection(panel: panel)
-                agentSection(bot)
-                if canWrite && !bot.isMain {
-                    deleteSection(bot)
-                }
+                details(bot)
             }
         }
         .listSectionSpacing(.compact)
@@ -264,6 +272,15 @@ struct BotDetailsView: View {
                     nameInFlight(bot.name)
                         .padding(.horizontal, 12)
                         .frame(minHeight: 44)
+                }
+                if !bot.isGroup {
+                    Picker("Bot details", selection: $tab) {
+                        ForEach(BotPanel.Tab.allCases, id: \.self) { tab in
+                            Text(tab.rawValue).tag(tab)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.top, 4)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -464,29 +481,6 @@ struct BotDetailsView: View {
     }
 }
 
-/// Part of the bot panel not loaded yet: loading, or why it could not load
-/// and a way to try again.
-struct BotPanelLoading: View {
-    let panel: BotPanel
-
-    var body: some View {
-        Section {
-            if let error = panel.loadError {
-                ErrorNotice(
-                    message: "Couldn't load: \(error)",
-                    action: ErrorNoticeAction(label: "Try again", icon: .rotateCw) {
-                        Task { await panel.reload() }
-                    }
-                )
-            } else {
-                ProgressView()
-                    .frame(maxWidth: .infinity)
-            }
-        }
-        .listRowBackground(Color.clear)
-    }
-}
-
 /// What an empty part of the bot panel says, as its one row.
 struct BotPanelNote: View {
     var text: String
@@ -503,16 +497,10 @@ struct BotPanelNote: View {
 struct BotPanelCountHeader: View {
     let title: String
     let count: Int
-    var tint: Color?
 
     var body: some View {
         HStack(spacing: 6) {
-            if let tint {
-                Text(title)
-                    .foregroundStyle(tint)
-            } else {
-                Text(title)
-            }
+            Text(title)
             Text(count, format: .number)
                 .monospacedDigit()
                 .fontWeight(.regular)

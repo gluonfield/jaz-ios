@@ -165,34 +165,21 @@ private struct ArtifactPreviewSheet: View {
     var onSendPrompt: (String) -> Void
     var findHighlight: TextFindHighlight?
 
-    @State private var error: String?
     @State private var openedApp: String?
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                if let error {
-                    ArtifactErrorBanner(message: error, findHighlight: findHighlight)
-                        .padding(.horizontal, 16)
-                        .padding(.top, 12)
-                }
-
-                ArtifactPage(
-                    artifact: artifact,
-                    error: $error,
-                    onOpenLink: { href in
-                        if onOpenLink(href) { dismiss() }
-                    },
-                    onSendPrompt: { text in
-                        onSendPrompt(text)
-                        dismiss()
-                    }
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .background(JazTheme.bg)
-            .navigationTitle(artifact.title.trimmed.isEmpty ? "Artifact" : artifact.title)
-            .navigationBarTitleDisplayMode(.inline)
+            ArtifactPreview(
+                artifact: artifact,
+                onOpenLink: { href in
+                    if onOpenLink(href) { dismiss() }
+                },
+                onSendPrompt: { text in
+                    onSendPrompt(text)
+                    dismiss()
+                },
+                findHighlight: findHighlight
+            )
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
@@ -200,13 +187,44 @@ private struct ArtifactPreviewSheet: View {
                         .frame(minHeight: 40)
                 }
             }
-            .savesAsApp(.artifact(artifact, sourceThreadID: sessionID))
             // The chat beneath cannot show an app over this sheet, so it opens here.
             .environment(\.openPublishedApp, OpenPublishedAppAction(sessionID: sessionID ?? "") { openedApp = $0 })
             .navigationDestination(item: $openedApp) { appID in
                 PublishedAppView(appID: appID)
             }
         }
+    }
+}
+
+struct ArtifactPreview: View {
+    @Environment(\.transcriptSessionID) private var sessionID
+    var artifact: ArtifactEvent
+    var onOpenLink: (String) -> Void
+    var onSendPrompt: (String) -> Void
+    var findHighlight: TextFindHighlight?
+
+    @State private var error: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let error {
+                ArtifactErrorBanner(message: error, findHighlight: findHighlight)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+            }
+
+            ArtifactPage(
+                artifact: artifact,
+                error: $error,
+                onOpenLink: onOpenLink,
+                onSendPrompt: onSendPrompt
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(JazTheme.bg)
+        .navigationTitle(artifact.title.trimmed.isEmpty ? "Artifact" : artifact.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .savesAsApp(.artifact(artifact, sourceThreadID: sessionID))
     }
 }
 

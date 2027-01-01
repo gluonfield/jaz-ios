@@ -10,7 +10,7 @@ struct AppLibraryCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            AppPreview(app: app)
+            AppPreview(kind: app.appKind, source: app.contentSource)
 
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -70,8 +70,10 @@ struct AppLibraryCard: View {
 /// The top of a card: a sheet of the app's content rising from a tinted
 /// field. A document shows its opening lines and a page a picture of itself;
 /// neither can be touched, and a page's `window.jaz` is never answered.
-private struct AppPreview: View {
-    let app: PublishedApp
+struct AppPreview: View {
+    let kind: AppKind
+    let source: AppContentSource?
+    var widget: ArtifactEvent?
 
     @Environment(AppLibraryStore.self) private var library
     @Environment(\.colorScheme) private var colorScheme
@@ -81,12 +83,13 @@ private struct AppPreview: View {
     private static let sheet = UnevenRoundedRectangle(topLeadingRadius: 9, topTrailingRadius: 9, style: .continuous)
 
     private var content: AppContent? {
-        guard let source = app.contentSource, case let .loaded(content) = library.contents[source] else { return nil }
+        if let widget { return .html(widget.widgetCode) }
+        guard let source, case let .loaded(content) = library.contents[source] else { return nil }
         return content
     }
 
     private var pageKey: AppPagePreviewRenderer.Key? {
-        guard let source = app.contentSource, case .html = content else { return nil }
+        guard let source, case .html = content else { return nil }
         return .init(source: source, colorScheme: colorScheme)
     }
 
@@ -111,8 +114,8 @@ private struct AppPreview: View {
             .clipped()
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-            .task(id: app.contentSource) {
-                guard let source = app.contentSource else { return }
+            .task(id: source) {
+                guard widget == nil, let source else { return }
                 await library.loadContent(source)
             }
             .task(id: pageKey) {
@@ -133,7 +136,7 @@ private struct AppPreview: View {
 
     @ViewBuilder
     private func sheetContent(width: CGFloat) -> some View {
-        if app.isBoard {
+        if kind == .board {
             BoardSketch()
                 .padding(width * 0.07)
         } else if case let .markdown(text) = content {
@@ -154,7 +157,7 @@ private struct AppPreview: View {
                 .frame(width: width, alignment: .top)
                 .transition(.opacity)
         } else {
-            Image(systemName: app.appKind == .document ? "doc.text" : "macwindow")
+            Image(systemName: kind == .document ? "doc.text" : "macwindow")
                 .font(.jazSystem(20, weight: .regular))
                 .foregroundStyle(JazTheme.ink3.opacity(0.55))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

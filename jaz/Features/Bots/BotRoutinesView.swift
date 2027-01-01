@@ -7,7 +7,7 @@ struct BotRoutinesSection: View {
     let routines: [BotRoutine]
 
     var body: some View {
-        Section("Routines") {
+        Section {
             if routines.isEmpty {
                 BotPanelNote(text: "Ask \(bot.name) to schedule something.")
             }

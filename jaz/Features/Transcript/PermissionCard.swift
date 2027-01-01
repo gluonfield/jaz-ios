@@ -4,6 +4,23 @@
 
 import SwiftUI
 
+private struct QuestionAnswer {
+    var choices: [String] = []
+    var other = ""
+
+    var values: [String] {
+        choices + [other.trimmed].filter { !$0.isEmpty }
+    }
+
+    mutating func toggle(_ choice: String) {
+        if let index = choices.firstIndex(of: choice) {
+            choices.remove(at: index)
+        } else {
+            choices.append(choice)
+        }
+    }
+}
+
 struct PermissionCard: View {
     @Environment(StreamCoordinator.self) private var streams
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -12,10 +29,11 @@ struct PermissionCard: View {
     var resolution: ACPPermission?
     var onOpenFileReference: (FileReference) -> Void = { _ in }
     var findHighlight: TextFindHighlight?
+    var onAnswered: () async -> Void = {}
 
     @State private var selectedOption = ""
     @State private var text = ""
-    @State private var answers: [String: String] = [:]
+    @State private var answers: [String: QuestionAnswer] = [:]
     @State private var pending = false
     @State private var error: String?
     @State private var localAnswered = false
@@ -192,7 +210,7 @@ struct PermissionCard: View {
                 }
                 .foregroundStyle(statusColor)
                 .lineLimit(1)
-            } else if let questions = permission.questions, !questions.isEmpty {
+            } else if let questions = permission.questions, questions.count > 1 {
                 Text("\(safeQuestionIndex(for: questions) + 1) / \(questions.count)")
                     .font(JazFont.mono(11, weight: .medium))
                     .foregroundStyle(JazTheme.ink3)
@@ -281,6 +299,7 @@ struct PermissionCard: View {
                         .background(Capsule().fill(questionsComplete(questions) ? JazTheme.primary : JazTheme.surface3))
                     }
                     .buttonStyle(PressableButtonStyle())
+                    .accessibilityLabel(pending ? "Submitting" : "Submit")
                     .disabled(!questionsComplete(questions) || isSettled || pending)
                     .opacity(isSettled ? 0 : 1)
                 }
@@ -291,7 +310,7 @@ struct PermissionCard: View {
 
     private func questionBody(_ question: ACPQuestion, questions: [ACPQuestion], index: Int) -> some View {
         let options = question.options ?? []
-        let selected = answers[question.id] ?? ""
+        let selected = answers[question.id]?.choices ?? []
         let showOther = question.isOther == true || options.isEmpty
 
         return VStack(alignment: .leading, spacing: 8) {
@@ -318,7 +337,8 @@ struct PermissionCard: View {
                     ForEach(options, id: \.label) { option in
                         QuestionOptionRow(
                             option: option,
-                            selected: selected == option.label,
+                            selected: selected.contains(option.label),
+                            multiple: question.multiSelect == true,
                             disabled: isSettled || pending,
                             findHighlight: findHighlight
                         ) {
@@ -394,7 +414,7 @@ struct PermissionCard: View {
     }
 
     private func questionsComplete(_ questions: [ACPQuestion]) -> Bool {
-        questions.allSatisfy { answers[$0.id]?.trimmed.isEmpty == false }
+        questions.allSatisfy { answers[$0.id]?.values.isEmpty == false }
     }
 
     private func safeQuestionIndex(for questions: [ACPQuestion]) -> Int {
@@ -413,7 +433,12 @@ struct PermissionCard: View {
 
     private func pickQuestionOption(_ label: String, questions: [ACPQuestion], index: Int) {
         guard !isSettled, !pending, questions.indices.contains(index) else { return }
-        answers[questions[index].id] = label
+        let question = questions[index]
+        if question.multiSelect == true {
+            answers[question.id, default: QuestionAnswer()].toggle(label)
+            return
+        }
+        answers[question.id] = QuestionAnswer(choices: [label])
         guard index < questions.count - 1 else { return }
         let delay = reduceMotion ? 0 : 0.14
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
@@ -426,14 +451,11 @@ struct PermissionCard: View {
     private func answerField(question: ACPQuestion, options: [ACPQuestionOption], isLast: Bool, total: Int, index: Int) -> some View {
         let placeholder = options.isEmpty ? "Type your answer" : "Other answer"
         let binding = Binding<String>(
-            get: {
-                let selected = answers[question.id] ?? ""
-                if options.isEmpty || !options.contains(where: { $0.label == selected }) {
-                    return selected
-                }
-                return ""
-            },
-            set: { value in answers[question.id] = value }
+            get: { answers[question.id]?.other ?? "" },
+            set: { value in
+                if question.multiSelect != true { answers[question.id]?.choices = [] }
+                answers[question.id, default: QuestionAnswer()].other = value
+            }
         )
 
         Group {
@@ -532,12 +554,13 @@ struct PermissionCard: View {
                     parentVisible: nil,
                     answers: Dictionary(
                         uniqueKeysWithValues: questions.map {
-                            ($0.id, InteractiveAnswerValue(answers: [answers[$0.id]?.trimmed ?? ""]))
+                            ($0.id, InteractiveAnswerValue(answers: answers[$0.id]?.values ?? []))
                         }
                     )
                 )
             )
             localAnswered = true
+            await onAnswered()
         } catch {
             self.error = error.localizedDescription
         }
@@ -640,6 +663,7 @@ private struct PermissionOptionChip: View {
 private struct QuestionOptionRow: View {
     var option: ACPQuestionOption
     var selected: Bool
+    var multiple: Bool
     var disabled: Bool
     var findHighlight: TextFindHighlight?
     var action: () -> Void
@@ -647,7 +671,7 @@ private struct QuestionOptionRow: View {
     var body: some View {
         Button(action: action) {
             HStack(alignment: .center, spacing: 9) {
-                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                Image(systemName: multiple ? (selected ? "checkmark.square.fill" : "square") : (selected ? "largecircle.fill.circle" : "circle"))
                     .font(.jazSystem(14, weight: .semibold))
                     .foregroundStyle(selected ? JazTheme.primary : JazTheme.ink3)
                     .frame(width: 18)
@@ -689,6 +713,9 @@ private struct QuestionOptionRow: View {
         }
         .buttonStyle(PressableButtonStyle())
         .disabled(disabled)
+        .accessibilityLabel(option.label)
+        .accessibilityHint(option.description ?? "")
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .opacity(disabled && !selected ? 0.6 : 1)
     }
 }
@@ -696,7 +723,7 @@ private struct QuestionOptionRow: View {
 private struct QuestionDots: View {
     var questions: [ACPQuestion]
     var currentIndex: Int
-    var answers: [String: String]
+    var answers: [String: QuestionAnswer]
     var onSelect: (Int) -> Void
 
     var body: some View {
@@ -704,7 +731,7 @@ private struct QuestionDots: View {
             ForEach(questions.indices, id: \.self) { index in
                 let question = questions[index]
                 let current = index == currentIndex
-                let answered = answers[question.id]?.trimmed.isEmpty == false
+                let answered = answers[question.id]?.values.isEmpty == false
                 Button {
                     onSelect(index)
                 } label: {

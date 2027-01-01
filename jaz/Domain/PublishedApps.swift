@@ -194,6 +194,8 @@ nonisolated struct AppContentSource: Hashable, Sendable {
     enum BundleKey: Hashable, Sendable {
         case digest(String)
         case legacyRevision(Int)
+        /// Bot listings identify a preview by its last publication time.
+        case updatedAt(String)
     }
 
     let id: String

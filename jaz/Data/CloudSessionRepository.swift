@@ -223,12 +223,6 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
         )
     }
 
-    func botActivity(botID: String) async throws -> BotActivityResponse {
-        var activity: BotActivityResponse = try await client.get(Self.pathComponentPath(["v1", "bots", botID, "activity"]))
-        activity.items = activity.items?.filter { $0.kind != .commitment }
-        return activity
-    }
-
     var botFiles: BotFilesAPI { BotFilesAPI(client: client) }
 
     // MARK: - Skills, Plugins, MCP & Unsupported Local Endpoints
@@ -267,6 +261,10 @@ final class CloudSessionRepository: CloudWorkspaceRepository {
     }
 
     func answerInteractive(sessionID: String, request: InteractiveResponseRequest) async throws {
+        if request.requestID?.nilIfEmpty != nil, request.answers != nil {
+            try await client.send(Self.threadPath(sessionID, "interactive-response"), method: "POST", body: request)
+            return
+        }
         let text = request.text?.trimmed ?? ""
         guard !text.isEmpty, request.requestID == nil, request.optionID == nil, request.answers == nil else {
             throw APIError.unsupported("This server only accepts text replies to an active turn.")

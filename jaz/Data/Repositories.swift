@@ -56,7 +56,6 @@ protocol SessionRepository: AnyObject {
     func runRoutine(id: String) async throws
     func deleteRoutine(id: String) async throws
     func routineRuns(id: String) async throws -> [RoutineRun]
-    func botActivity(botID: String) async throws -> BotActivityResponse
     var botFiles: BotFilesAPI { get }
 }
 
@@ -374,12 +373,6 @@ final class RemoteSessionRepository: SessionRepository {
     func routineRuns(id: String) async throws -> [RoutineRun] {
         let response: RoutineDetailResponse = try await client.get(Self.pathComponentPath(["v1", "loops", id]))
         return response.runs ?? []
-    }
-
-    func botActivity(botID: String) async throws -> BotActivityResponse {
-        var activity: BotActivityResponse = try await client.get(Self.pathComponentPath(["v1", "bots", botID, "activity"]))
-        activity.items = activity.items?.filter { $0.kind != .commitment }
-        return activity
     }
 
     var botFiles: BotFilesAPI { BotFilesAPI(client: client) }

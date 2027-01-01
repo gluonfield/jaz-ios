@@ -190,6 +190,13 @@ nonisolated enum AppTool {
     }
 }
 
+nonisolated extension ArtifactEvent {
+    var sourceKey: String {
+        let hash = widgetCode.utf16.reduce(Int32.zero) { ($0 &* 31) &+ Int32($1) }
+        return "artifact:\(title):\(hash)"
+    }
+}
+
 /// An artifact or a document saved to the person's Artifacts in one request,
 /// with its own sandboxed storage and nothing that needs approval: desktop's
 /// `saveApp`.
@@ -210,10 +217,9 @@ nonisolated struct AppBundleInput: Encodable, Hashable, Sendable {
     }
 
     static func artifact(_ artifact: ArtifactEvent, sourceThreadID: String?) -> AppBundleInput {
-        let hash = artifact.widgetCode.utf16.reduce(Int32.zero) { ($0 &* 31) &+ Int32($1) }
-        return AppBundleInput(
+        AppBundleInput(
             sourceThreadID: sourceThreadID?.nilIfEmpty,
-            sourceKey: "artifact:\(artifact.title):\(hash)",
+            sourceKey: artifact.sourceKey,
             title: artifact.title.trimmed.nilIfEmpty ?? "Artifact",
             kind: .artifact,
             html: artifact.widgetCode

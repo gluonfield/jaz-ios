@@ -626,6 +626,7 @@ struct ACPQuestion: Codable, Identifiable, Hashable, Sendable {
     var question: String
     var isOther: Bool?
     var isSecret: Bool?
+    var multiSelect: Bool?
     var options: [ACPQuestionOption]?
 
     enum CodingKeys: String, CodingKey {
@@ -634,6 +635,7 @@ struct ACPQuestion: Codable, Identifiable, Hashable, Sendable {
         case question
         case isOther = "is_other"
         case isSecret = "is_secret"
+        case multiSelect = "multi_select"
         case options
     }
 }
@@ -745,7 +747,7 @@ struct PluginView: Codable, Hashable, Sendable {
     }
 }
 
-struct ArtifactEvent: Codable, Hashable, Sendable {
+nonisolated struct ArtifactEvent: Codable, Hashable, Sendable {
     var title: String
     var widgetCode: String
     var loadingMessages: [String]?

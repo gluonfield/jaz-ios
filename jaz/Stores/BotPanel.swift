@@ -7,16 +7,29 @@ import Observation
 @MainActor
 @Observable
 final class BotPanel {
+    enum Tab: String, CaseIterable {
+        case tasks = "Tasks"
+        case artifacts = "Artifacts"
+        case routines = "Routines"
+        case identity = "Identity"
+    }
+
+    struct LoadFailure {
+        let message: String
+        let older: Bool
+    }
+
     let botID: String
-    /// Newest first; nil until loaded.
-    private(set) var activity: BotActivityResponse?
+    private(set) var threads: BotThreadPage?
+    private(set) var artifacts: BotArtifactPage?
     private(set) var routines: [BotRoutine]?
     private(set) var files: [BotFileName: BotFile]?
-    /// Each routine's recent runs, once its page has loaded them.
     private(set) var runs: [String: [RoutineRun]] = [:]
-    /// Why the last load failed; what was loaded before stays shown.
-    private(set) var loadError: String?
+    private(set) var errors: [Tab: LoadFailure] = [:]
+    private(set) var loadingOlder: Set<Tab> = []
 
+    @ObservationIgnored private var threadLimit = 50
+    @ObservationIgnored private var requests: [Tab: UUID] = [:]
     private var drafts: [BotFileName: BotFileDraft] = [:]
     /// Moves on after every action, so a load that set out before it cannot
     /// put back what the action changed.
@@ -33,11 +46,12 @@ final class BotPanel {
         self.routineChanged = routineChanged
     }
 
-    /// Something runs now: a side chat, or a routine queued or running.
-    var isBusy: Bool {
-        activity?.items?.contains(where: \.isRunning) == true ||
-            activity?.owed?.contains(where: \.isRunning) == true ||
-            routines?.contains { $0.lastRunStatus?.isActive == true } == true
+    func isBusy(_ tab: Tab) -> Bool {
+        switch tab {
+        case .tasks: threads?.threads.contains { $0.section == .working } == true
+        case .routines: routines?.contains { $0.lastRunStatus?.isActive == true } == true
+        case .artifacts, .identity: false
+        }
     }
 
     func routine(_ id: String) -> BotRoutine? {
@@ -52,10 +66,55 @@ final class BotPanel {
 
     // MARK: Loading
 
-    /// Loads what the panel lists, then again every `seconds`, as the
-    /// desktop does: 3s while the bot is busy, otherwise 15s.
-    func keepLoaded(every seconds: Double) async {
-        await repeatUntilCancelled(every: seconds, load)
+    /// Only visible lists poll. Older thread requests widen the history
+    /// window, while artifacts use an opaque cursor and append in place.
+    func keepLoaded(_ tab: Tab) async {
+        while !Task.isCancelled {
+            await load(tab)
+            guard tab == .tasks || tab == .routines else { return }
+            do {
+                try await Task.sleep(for: .seconds(isBusy(tab) ? 3 : 15))
+            } catch {
+                return
+            }
+        }
+    }
+
+    func load(_ tab: Tab, older: Bool = false) async {
+        guard !loadingOlder.contains(tab) else { return }
+        if older { loadingOlder.insert(tab) }
+        defer {
+            if older { loadingOlder.remove(tab) }
+        }
+        let id = UUID()
+        requests[tab] = id
+        let started = generation
+        do {
+            guard let repo = connection.repository else { throw APIError.missingRepository }
+            switch tab {
+            case .tasks:
+                let limit = threadLimit + (older ? 50 : 0)
+                let page = try await repo.botThreads(botID: botID, limit: limit)
+                guard !Task.isCancelled, requests[tab] == id else { return }
+                threadLimit = limit
+                if threads != page { threads = page }
+            case .artifacts:
+                let previous = older ? artifacts : nil
+                let page = try await repo.botArtifacts(botID: botID, before: previous?.next)
+                guard !Task.isCancelled, requests[tab] == id else { return }
+                artifacts = page.following(previous?.items ?? [])
+            case .routines:
+                let loaded = try await repo.botRoutines(botID: botID)
+                guard !Task.isCancelled, requests[tab] == id, started == generation else { return }
+                if routines != loaded { routines = loaded }
+            case .identity:
+                try await fetchFiles()
+            }
+            if errors[tab] != nil { errors[tab] = nil }
+        } catch {
+            guard !Task.isCancelled, requests[tab] == id else { return }
+            errors[tab] = LoadFailure(message: error.localizedDescription, older: older)
+        }
     }
 
     /// Loads a routine's runs, and keeps them current every 2s while one is
@@ -67,48 +126,6 @@ final class BotPanel {
         }
         await repeatUntilCancelled(every: 2) {
             await loadRuns(routineID)
-        }
-    }
-
-    /// Loads the files when the panel opens; saves keep them current after.
-    func loadFiles() async {
-        do {
-            try await fetchFiles()
-        } catch {
-            fail(error)
-        }
-    }
-
-    func reload() async {
-        async let lists: Void = load()
-        async let files: Void = loadFiles()
-        _ = await (lists, files)
-    }
-
-    private func load() async {
-        let started = generation
-        async let activity = attempt {
-            let loaded = try await $0.botActivity(botID: self.botID)
-            if !Task.isCancelled, started == self.generation, self.activity != loaded {
-                self.activity = loaded
-            }
-        }
-        async let routines = attempt {
-            let loaded = try await $0.botRoutines(botID: self.botID)
-            if !Task.isCancelled, started == self.generation, self.routines != loaded {
-                self.routines = loaded
-            }
-        }
-        let (loadedActivity, loadedRoutines) = await (activity, routines)
-        guard !Task.isCancelled, started == generation else { return }
-        do {
-            _ = try loadedActivity.get()
-            _ = try loadedRoutines.get()
-            if loadError != nil {
-                loadError = nil
-            }
-        } catch {
-            fail(error)
         }
     }
 
@@ -126,12 +143,6 @@ final class BotPanel {
         let byName = Dictionary(loaded.map { ($0.name, $0) }, uniquingKeysWith: { _, last in last })
         if files != byName {
             files = byName
-        }
-    }
-
-    private func fail(_ error: any Error) {
-        if loadError != error.localizedDescription {
-            loadError = error.localizedDescription
         }
     }
 
@@ -200,7 +211,7 @@ final class BotPanel {
             toasts.show("\(failure): \(error.localizedDescription)", style: .danger)
         }
         generation += 1
-        async let lists: Void = load()
+        async let lists: Void = load(.routines)
         async let runs: Void = loadRuns(routine.id)
         async let bots: Void = routineChanged()
         _ = await (lists, runs, bots)

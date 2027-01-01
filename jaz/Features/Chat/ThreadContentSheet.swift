@@ -9,6 +9,7 @@ enum ThreadContentDestination: Hashable, Identifiable {
     case view(PluginView)
     /// A published app, by its id.
     case app(String)
+    case widget(ArtifactEvent)
 
     var id: Self { self }
 }
@@ -70,6 +71,21 @@ struct ThreadContentSheet: View {
                 )
             case let .app(appID):
                 PublishedAppView(appID: appID)
+            case let .widget(artifact):
+                ArtifactPreview(
+                    artifact: artifact,
+                    onOpenLink: { href in
+                        switch DocumentFileResolver.artifactLink(href, relativeTo: nil) {
+                        case let .file(reference): openFile(reference)
+                        case let .web(url): openWebURL(url)
+                        case nil: break
+                        }
+                    },
+                    onSendPrompt: { text in
+                        onSendPrompt(text, [])
+                        dismiss()
+                    }
+                )
             }
         }
         .navigationBarTitleDisplayMode(.inline)

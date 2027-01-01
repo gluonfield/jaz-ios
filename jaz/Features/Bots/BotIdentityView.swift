@@ -6,7 +6,7 @@ struct BotIdentitySection: View {
     let panel: BotPanel
 
     var body: some View {
-        Section("Identity") {
+        Section {
             ForEach(BotFileName.allCases) { name in
                 NavigationLink(value: BotPanelDestination.file(name)) {
                     row(name, file: panel.files?[name])

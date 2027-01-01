@@ -1,250 +1,173 @@
 import SwiftUI
 
-/// A bot's tasks under their states, as the desktop lists them: Waiting for
-/// you, In progress, Queued, Done, Stopped. A state with no task is left out.
 struct BotTaskSections: View {
-    let tasks: [BotTaskListing]
-    /// How many tasks a finished state shows before it leads to all of them.
-    var finishedLimit = Int.max
+    let panel: BotPanel
+    let page: BotThreadPage
+    let onOpenThread: (String) -> Void
+
+    @State private var folded: Set<BotThreadRow.Section> = [.resolved, .stopped]
 
     var body: some View {
-        ForEach(BotTaskGroup.allCases, id: \.self) { group in
-            let listed = tasks.filter { $0.task.state.group == group }
-            if !listed.isEmpty {
-                let shown = group.isFinished ? finishedLimit : listed.count
+        ForEach(BotThreadRow.Section.allCases, id: \.self) { section in
+            let rows = page.threads.filter { $0.section == section }
+            let questions = section == .waiting ? page.questions ?? [] : []
+            let count = rows.count + questions.count
+            if section != .stopped || count > 0 {
                 Section {
-                    ForEach(listed.prefix(shown)) { listing in
-                        NavigationLink(value: BotPanelDestination.task(listing.id)) {
-                            BotTaskRow(listing: listing)
+                    if !folded.contains(section) {
+                        if !questions.isEmpty {
+                            BotQuestions(panel: panel, events: questions)
                         }
-                    }
-                    if listed.count > shown {
-                        NavigationLink(value: BotPanelDestination.activity) {
-                            Text("Show all")
-                                .font(JazFont.ui(15))
-                                .foregroundStyle(JazTheme.ink2)
+                        ForEach(rows) { row in
+                            BotThreadButton(panel: panel, row: row, onOpen: onOpenThread)
+                        }
+                        if count == 0 {
+                            BotPanelNote(text: emptyText(section))
                         }
                     }
                 } header: {
-                    BotPanelCountHeader(
-                        title: group.title,
-                        count: listed.count,
-                        tint: group == .waitingForYou ? JazTheme.accentStrong : nil
-                    )
+                    Button {
+                        if folded.remove(section) == nil { folded.insert(section) }
+                    } label: {
+                        HStack {
+                            BotPanelCountHeader(title: section.title, count: count)
+                            Spacer()
+                            Image(systemName: folded.contains(section) ? "chevron.forward" : "chevron.down")
+                                .font(.footnote.weight(.medium))
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(section.title), \(count)")
+                    .accessibilityValue(folded.contains(section) ? "Collapsed" : "Expanded")
                 }
                 .listRowBackground(JazTheme.surface)
             }
         }
-    }
-}
-
-/// A task's whole name, wrapping as it needs; under it only a state that
-/// says more than its group does, and beside it when a closed task closed.
-private struct BotTaskRow: View {
-    let listing: BotTaskListing
-
-    /// Room for a whole name; an old task named by its request stops here.
-    private static let titleLines = 5
-
-    var body: some View {
-        let state = listing.task.state
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(listing.task.displayTitle)
-                    .font(JazFont.ui(15))
-                    .foregroundStyle(state.group.isFinished ? JazTheme.ink2 : JazTheme.ink)
-                    .lineLimit(Self.titleLines)
-                    .multilineTextAlignment(.leading)
-                if state.saysMoreThanGroup {
-                    Text(state.label)
-                        .font(JazFont.ui(13))
-                        .foregroundStyle(JazTheme.ink3)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if let closedAt = listing.closedAt {
-                Text(BotChatTime.day(closedAt))
-                    .font(JazFont.ui(13))
-                    .monospacedDigit()
-                    .foregroundStyle(JazTheme.ink3)
-                    .fixedSize()
+        .onChange(of: page.threads) { previous, current in
+            // Reveal new history without reopening a group on every poll.
+            for section in [BotThreadRow.Section.resolved, .stopped] {
+                guard let first = current.first(where: { $0.section == section }) else { continue }
+                let old = previous.first { $0.section == section }
+                guard old?.id != first.id else { continue }
+                if let old, !current.contains(where: { $0.id == old.id && $0.section == section }) { continue }
+                folded.remove(section)
             }
         }
-        .padding(.vertical, 2)
-        .accessibilityElement(children: .combine)
+    }
+
+    private func emptyText(_ section: BotThreadRow.Section) -> String {
+        switch section {
+        case .waiting: "Nothing waiting on you."
+        case .working: "Nothing running right now."
+        case .resolved, .stopped: "No completed threads yet."
+        }
     }
 }
 
-/// A task at a glance, as the desktop's: its name and state, its latest note
-/// or what was asked in a couple of lines, and its threads to open. Text
-/// that says more stays behind Full details.
-struct BotTaskPage: View {
+private struct BotThreadButton: View {
     let panel: BotPanel
-    let taskID: Int
-    var sessions: [JazSession] = []
-    var onOpenThread: (String) -> Void
+    let row: BotThreadRow
+    let onOpen: (String) -> Void
+    @State private var expanded = false
 
-    @State private var showsFullDetails = false
+    private var waiting: Bool { row.section == .waiting }
 
-    var body: some View {
-        List {
-            if let listing = panel.activity?.task(id: taskID) {
-                let task = listing.task
-                summary(listing)
-                let threads = task.connectedThreads(
-                    started: panel.activity?.started ?? [:],
-                    sessions: sessions
-                )
-                if !threads.isEmpty {
-                    Section {
-                        ForEach(threads) { row in
-                            BotTaskThreadRow(row: row, onOpenThread: onOpenThread)
-                        }
-                    } header: {
-                        BotPanelCountHeader(title: "Threads", count: threads.count)
-                            .foregroundStyle(JazTheme.ink3)
-                    }
-                    .listRowBackground(JazTheme.surface)
-                }
-                if let prerequisites = task.dependsOn, !prerequisites.isEmpty {
-                    Section {
-                        ForEach(prerequisites, id: \.self) { id in
-                            if let prerequisite = panel.activity?.task(id: id) {
-                                NavigationLink(prerequisite.task.displayTitle, value: BotPanelDestination.task(id))
-                            } else {
-                                Text("Task #\(id)")
-                            }
-                        }
-                    } header: {
-                        Text("Prerequisites")
-                            .foregroundStyle(JazTheme.ink3)
-                    }
-                    .listRowBackground(JazTheme.surface)
-                }
-                fullDetails(task)
-            } else {
-                BotPanelNote(text: "This task is closed")
-            }
-        }
-        .font(JazFont.ui(15))
-        // Rows and their chevrons read in ink; the headers stay quiet.
-        .foregroundStyle(JazTheme.ink)
-        .listSectionSpacing(.compact)
-        .scrollContentBackground(.hidden)
-        .background(JazTheme.bg)
-        .navigationTitle("Task")
-        .navigationBarTitleDisplayMode(.inline)
-    }
+    private var title: String { row.title.trimmed.nilIfEmpty ?? "Thread" }
 
-    /// The name, its state, and the task in a couple of lines, on the page
-    /// itself.
-    private func summary(_ listing: BotTaskListing) -> some View {
-        let task = listing.task
-        let state = task.state
-        return Section {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(task.displayTitle)
-                    .font(JazFont.ui(22, weight: .semibold))
-                    .foregroundStyle(JazTheme.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                Text(listing.closedAt.map { "\(state.label) · \(BotChatTime.string($0))" } ?? state.label)
-                    .font(JazFont.ui(14, weight: state.group == .waitingForYou ? .medium : .regular))
-                    .foregroundStyle(state.group == .waitingForYou ? JazTheme.accentStrong : JazTheme.ink3)
-                if let brief = task.brief {
-                    Text(brief)
-                        .font(JazFont.ui(16))
-                        .foregroundStyle(JazTheme.ink2)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, 8)
-                }
-            }
-            // In line with the cards' text below.
-            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-            .listRowBackground(Color.clear)
-        }
-    }
-
-    /// The task's texts in full and its dates, closed until asked for.
-    private func fullDetails(_ task: BotTask) -> some View {
-        Section {
-            Button {
-                withAnimation(.easeOut(duration: 0.2)) {
-                    showsFullDetails.toggle()
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    Text("Full details")
-                        .foregroundStyle(JazTheme.ink2)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.down")
-                        .font(.jazSystem(13, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(showsFullDetails ? 180 : 0))
-                        .accessibilityHidden(true)
-                }
-                .contentShape(Rectangle())
-            }
-            .accessibilityValue(showsFullDetails ? "Expanded" : "Collapsed")
-            if showsFullDetails {
-                ForEach(task.fullDetails) { detail in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(detail.heading)
-                            .font(JazFont.ui(13, weight: .medium))
-                            .foregroundStyle(JazTheme.ink3)
-                        Text(detail.text)
-                            .foregroundStyle(JazTheme.ink2)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
-                    }
-                    .padding(.vertical, 2)
-                }
-                LabeledContent("For", value: task.recipient ?? "you")
-                if let date = ISODate.time(task.openedAt) {
-                    LabeledContent("Opened", value: BotChatTime.string(date))
-                }
-                if let date = ISODate.time(task.checkAt) {
-                    LabeledContent("Next check", value: BotChatTime.string(date))
-                }
-            }
-        }
-        .listRowBackground(JazTheme.surface)
-    }
-}
-
-private struct BotTaskThreadRow: View {
-    let row: BotTaskConnectedThread
-    var onOpenThread: (String) -> Void
-
-    private var leadingIndent: CGFloat {
-        CGFloat(min(row.depth, 4)) * 12
+    private var detail: String? {
+        row.description?.trimmed.nilIfEmpty ?? row.questions?.first?.permission?.questions?.first?.question
     }
 
     var body: some View {
-        switch row.presentation {
-        case let .thread(thread):
+        VStack(alignment: .leading, spacing: 8) {
             Button {
-                onOpenThread(thread.id)
+                if waiting {
+                    expanded.toggle()
+                } else {
+                    onOpen(row.id)
+                }
             } label: {
-                BotPanelOpenLabel {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(thread.displayTitle)
-                            .font(JazFont.ui(15, weight: .medium))
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text(title)
+                            .font(JazFont.ui(16, weight: .medium))
                             .foregroundStyle(JazTheme.ink)
                             .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                        Text(thread.label)
-                            .font(JazFont.ui(13))
-                            .foregroundStyle(thread.isFailed ? JazTheme.danger : thread.isWorking ? JazTheme.running : JazTheme.ink3)
+                        Spacer(minLength: 0)
+                        Text(RelativeTime.string(from: row.updatedAt))
+                            .font(JazFont.ui(12))
+                            .monospacedDigit()
+                            .foregroundStyle(JazTheme.ink3)
+                            .fixedSize()
                     }
-                    .padding(.vertical, 2)
+                    if let detail {
+                        Text(detail)
+                            .font(JazFont.ui(14))
+                            .foregroundStyle(JazTheme.ink2)
+                            .lineLimit(2)
+                    }
+                    if row.reviewing == true {
+                        Text("Awaiting review").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if waiting {
+                        HStack(spacing: 5) {
+                            Text(expanded ? "Hide" : "Answer")
+                            Image(systemName: expanded ? "chevron.down" : "chevron.forward").font(.caption2)
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(JazTheme.ink2)
+                        .padding(.top, 3)
+                    }
                 }
+                .frame(minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
             }
-            .padding(.leading, leadingIndent)
-        case let .started(item):
-            BotActivityLink(item: item, onOpenThread: onOpenThread)
-                .padding(.leading, leadingIndent)
+            .buttonStyle(.plain)
+            .accessibilityLabel(title)
+            .accessibilityValue([detail, row.reviewing == true ? "Awaiting review" : nil, RelativeTime.string(from: row.updatedAt)]
+                .compactMap { $0 }.joined(separator: ", "))
+            .accessibilityHint(waiting ? (expanded ? "Hide questions" : "Answer questions") : "Open thread")
+
+            if waiting && expanded {
+                BotQuestions(panel: panel, events: row.questions ?? [])
+                Button {
+                    onOpen(row.id)
+                } label: {
+                    HStack(spacing: 5) {
+                        Text("Open thread")
+                        Image(systemName: "arrow.up.right").font(.caption)
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open thread")
+            }
+        }
+    }
+}
+
+private struct BotQuestions: View {
+    let panel: BotPanel
+    let events: [SessionEvent]
+    @Environment(ConnectionStore.self) private var connection
+
+    var body: some View {
+        ForEach(events) { event in
+            if let permission = event.permission {
+                if connection.canWriteWorkspace {
+                    PermissionCard(event: event, permission: permission, onAnswered: {
+                        await panel.load(.tasks)
+                    })
+                } else {
+                    ForEach(permission.questions ?? []) { question in
+                        Text(question.question).foregroundStyle(.secondary)
+                    }
+                }
+            }
         }
     }
 }

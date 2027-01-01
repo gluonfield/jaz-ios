@@ -170,8 +170,8 @@ final class SheetHeroTests: XCTestCase {
             switch (request.httpMethod ?? "GET", request.url?.path ?? "") {
             case ("GET", "/v1/bots"):
                 return (200, Data(fixture.utf8))
-            case ("GET", "/v1/bots/bot-hero/activity"):
-                return (200, Data(#"{"items":[],"owed":[],"started":{}}"#.utf8))
+            case ("GET", "/v1/bots/bot-hero/threads"):
+                return (200, Data(#"{"threads":[]}"#.utf8))
             case ("GET", "/v1/loops"):
                 return (200, Data(#"{"loops":[]}"#.utf8))
             case ("GET", "/v1/bots/bot-hero/files"):
